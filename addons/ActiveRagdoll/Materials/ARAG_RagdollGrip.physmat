@@ -1,0 +1,5 @@
+PhysicsMaterial {
+ SingleSided 0
+ Friction 128
+ Restitution 0
+}

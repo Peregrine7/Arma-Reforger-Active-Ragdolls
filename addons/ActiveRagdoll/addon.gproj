@@ -1,0 +1,25 @@
+GameProject {
+ ID "ActiveRagdoll"
+ GUID "714AA7680AA13FFA"
+ TITLE "Active Ragdoll"
+ Dependencies {
+  "58D0FB3206B6F859"
+ }
+ Configurations {
+  GameProjectConfig PC {
+   PhysicsSettings PhysicsSettings "{50C8B06FB4D5FA52}" {
+    Ticks 120
+   }
+  }
+  GameProjectConfig XBOX_ONE {
+  }
+  GameProjectConfig XBOX_SERIES {
+  }
+  GameProjectConfig PS4 {
+  }
+  GameProjectConfig PS5 {
+  }
+  GameProjectConfig HEADLESS {
+  }
+ }
+}

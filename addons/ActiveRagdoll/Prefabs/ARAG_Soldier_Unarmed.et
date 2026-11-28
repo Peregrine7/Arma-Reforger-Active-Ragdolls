@@ -1,0 +1,13 @@
+SCR_ChimeraCharacter : "{2F912ED6E399FF47}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_Unarmed.et" {
+ ID "7A3C11D2E5B04F42"
+ components {
+  RagdollCharacter "{69A4E3027505A42E}" {
+   LinearSleepingThreashold 0
+   AngularSleepingThreashold 0
+   Definition "Prefabs/Characters/ARAG_character_hipwide.ragdoll"
+  }
+  SCR_CharacterAnimationComponent "{520EA1D2F659C994}" {
+   Definition "Prefabs/Characters/ARAG_character_hipwide.ragdoll"
+  }
+ }
+}

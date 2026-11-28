@@ -1,0 +1,16 @@
+# Active Ragdoll repo: only the addon and the Python lab's tools are tracked.
+# Everything else in the Workbench folder (other addons, profile, logs, training runs, mocap) stays out.
+/*
+!/.gitignore
+!/addons/
+/addons/*
+!/addons/ActiveRagdoll/
+!/ARAG_JitterLab/
+/ARAG_JitterLab/*
+!/ARAG_JitterLab/*.py
+!/ARAG_JitterLab/*.ps1
+!/ARAG_JitterLab/README.md
+!/ARAG_JitterLab/release_thresholds.json
+__pycache__/
+*.pyc
+*.bak

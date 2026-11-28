@@ -1,0 +1,32 @@
+GenericEntity {
+ ID "7A3C11D2E5B04F31"
+ components {
+  MeshObject "{7A3C11D2E5B04F32}" {
+   Object "{9F3AF591CD6DFE1A}Assets/Characters/Basebody/Basebody_Male_01.xob"
+  }
+  Ragdoll "{7A3C11D2E5B04F33}" {
+   LayerPreset "CharacterFireGeoRagdoll"
+   Active Active
+   Mass 80
+   LinearDamping 0.5
+   AngularDamping 0
+   LinearSleepingThreashold 0.5
+   AngularSleepingThreashold 0.5
+   Definition "{55BA23D026D8F0F8}Prefabs/Characters/character.ragdoll"
+   EnabledOnStart 1
+  }
+ }
+ {
+  GenericEntity ARAG_PuppetHead {
+   ID "7A3C11D2E5B04F34"
+   components {
+    MeshObject "{7A3C11D2E5B04F35}" {
+     Object "{787C8218FC491004}Assets/Characters/Basebody/Basebody_Male_Head_01.xob"
+    }
+    Hierarchy "{7A3C11D2E5B04F36}" {
+    }
+   }
+   Flags 4194307
+  }
+ }
+}

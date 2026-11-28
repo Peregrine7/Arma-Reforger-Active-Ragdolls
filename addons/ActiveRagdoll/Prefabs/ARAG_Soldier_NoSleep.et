@@ -1,0 +1,13 @@
+SCR_ChimeraCharacter : "{6058AB54781A0C52}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_AMG.et" {
+ ID "7A3C11D2E5B04F41"
+ components {
+  RagdollCharacter "{69A4E3027505A42E}" {
+   LinearSleepingThreashold 0
+   AngularSleepingThreashold 0
+   Definition "Prefabs/Characters/ARAG_character_hipwide.ragdoll"
+  }
+  SCR_CharacterAnimationComponent "{520EA1D2F659C994}" {
+   Definition "Prefabs/Characters/ARAG_character_hipwide.ragdoll"
+  }
+ }
+}

@@ -1,0 +1,9 @@
+ARAG_TestDirectorEntity ARAG_Director {
+ coords 125 1 140
+ m_sCharacterPrefab "{5D19E7B3A2C64F14}Prefabs/ARAG_Soldier_Unarmed.et"
+ m_fDistance 0
+ m_fStartDelay 1
+ m_bRagReplace 1
+ m_iRagReplaceMode "FATE DESIGN (how soldiers go down: rules, fates, designed poses + reaches; play them out, save to the game)"
+ m_bLabels 0
+}

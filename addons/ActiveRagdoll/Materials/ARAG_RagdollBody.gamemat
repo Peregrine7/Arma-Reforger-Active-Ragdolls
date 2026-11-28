@@ -1,0 +1,3 @@
+GameMaterial : "{DA94EA1EF2914EB7}Common/Materials/Game/flesh.gamemat" {
+ "Physics material" "{5D19E7B3A2C64F11}Materials/ARAG_RagdollBody.physmat"
+}

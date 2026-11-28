@@ -1,0 +1,17 @@
+MetaFileClass {
+ Name "{5D19E7B3A2C64F11}Materials/ARAG_RagdollBody.physmat"
+ Configurations {
+  PhysicsMaterialResourceClass PC {
+  }
+  PhysicsMaterialResourceClass XBOX_ONE : PC {
+  }
+  PhysicsMaterialResourceClass XBOX_SERIES : PC {
+  }
+  PhysicsMaterialResourceClass PS4 : PC {
+  }
+  PhysicsMaterialResourceClass PS5 : PC {
+  }
+  PhysicsMaterialResourceClass HEADLESS : PC {
+  }
+ }
+}

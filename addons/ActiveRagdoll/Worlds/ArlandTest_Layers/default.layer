@@ -1,0 +1,11 @@
+ARAG_TestDirectorEntity ARAG_Director {
+ coords 1363.217 39.053 2213.164
+ m_sCharacterPrefab "{5D19E7B3A2C64F14}Prefabs/ARAG_Soldier_Unarmed.et"
+ m_bSpawnTest 0
+ m_fDistance 0
+ m_fStartDelay 1
+ m_bRagReplace 1
+ m_iRagReplaceMode "JITTER LAB (Python drives it: jobs in $profile:ARAG_JitterLab - run jitterlab.py)"
+ m_iLog None
+ m_bLabels 0
+}

@@ -1,0 +1,92 @@
+{
+  "_all": {
+    "failed": 0,
+    "clamps": 0
+  },
+  "w2": {
+    "min_clear": -0.06,
+    "ke_end": 1.0,
+    "rest_by": 4.0,
+    "bounces": 2,
+    "rest_clear": -0.01
+  },
+  "w3": {
+    "min_clear": -0.06,
+    "ke_end": 1.0,
+    "rest_by": 5.0,
+    "bounces": 2,
+    "drift": 0.01,
+    "pelvis_above_surface": 0.35,
+    "pelvis_above_surface_lo": 0.06,
+    "rest_clear": -0.01,
+    "touch_frames": 1000000000.0,
+    "touch_frames_lo": 1
+  },
+  "w4": {
+    "min_clear": -0.06,
+    "ke_end": 1.0,
+    "rest_by": 6.0,
+    "bounces": 3,
+    "rest_clear": -0.01,
+    "touch_frames": 1000000000.0,
+    "touch_frames_lo": 1
+  },
+  "p1": {
+    "jerr_mean": 10.0,
+    "jerr_max": 25.0,
+    "sym": 15.0
+  },
+  "p1_brace": {
+    "jerr_mean": 3.0
+  },
+  "n3": {
+    "fell": 0,
+    "moved": 3.0,
+    "moved_lo": 0.3,
+    "speed_end": 0.4
+  },
+  "f9_fall_net": {
+    "not_switched": 0,
+    "switch_t": 1.0
+  },
+  "f9_fall_nofallnet": {},
+  "f9_pair": {
+    "peak_vs_nofall": 0.9
+  },
+  "n1": {
+    "fell": 0,
+    "speed_ratio": 1.5,
+    "speed_ratio_lo": 0.6
+  },
+  "n4": {},
+  "n5": {
+    "fell": 0,
+    "grab_min": 0.15
+  },
+  "n6": {
+    "fell": 0,
+    "speed_ratio": 1.5,
+    "speed_ratio_lo": 0.5
+  },
+  "p1_standing": {
+    "jerr_mean": 1000000000.0,
+    "jerr_max": 1000000000.0,
+    "sym": 1000000000.0
+  },
+  "p1_attention": {
+    "jerr_mean": 1000000000.0,
+    "jerr_max": 1000000000.0,
+    "sym": 1000000000.0
+  },
+  "n7_hands_weak": {
+    "fell": 0,
+    "hands_closer": 10.0,
+    "hands_closer_lo": 0.03
+  },
+  "n7_attention_blip": {
+    "fell": 0
+  },
+  "l1": {
+    "failed": 0
+  }
+}

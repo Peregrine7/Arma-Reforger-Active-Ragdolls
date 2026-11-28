@@ -1,0 +1,8 @@
+GenericEntity {
+ ID "7A3C11D2E5B04F63"
+ components {
+  MeshObject "{7A3C11D2E5B04F64}" {
+   Object "{787C8218FC491004}Assets/Characters/Basebody/Basebody_Male_Head_01.xob"
+  }
+ }
+}
