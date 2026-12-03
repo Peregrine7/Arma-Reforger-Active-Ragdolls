@@ -24,6 +24,6 @@ phase|fate=short_stiffen|driver=net|motion=ATTENTION|dur=0.0999999|dur_max=0.5|s
 phase|fate=short_stiffen|driver=net|motion=keep|dur=0.500001|dur_max=1|str=0|blend=|blend_w=0.3
 rule|state=killed|cause=bullet|zone=head|trained=any|fates=incap_neck_clutch:30,short_kick:40
 rule|state=incap|cause=bullet|zone=stomach|trained=any|fates=incap_net_sider:100
-rule|state=incap|cause=any|zone=head|trained=no|fates=incap_neck:100
-rule|state=incap|cause=any|zone=any|trained=yes|fates=incap_net_sider:75,incap_neck:25
+rule|state=incap|cause=any|zone=head|trained=any|fates=incap_neck:100
+rule|state=incap|cause=any|zone=any|trained=any|fates=incap_net_sider:75,incap_neck:25
 rule|state=killed|cause=any|zone=any|trained=any|fates=stomach:60,short_kick:70,killed_net_sidel:50,short_stiffen:70

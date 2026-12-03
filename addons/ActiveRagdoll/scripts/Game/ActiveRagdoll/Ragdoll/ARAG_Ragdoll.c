@@ -6327,6 +6327,7 @@ class ARAG_RagdollEntity : GenericEntity
 	// recorder measures the training clips: joints relative to the idle rest, root relative to the reference's facing.
 	//------------------------------------------------------------------------------------------------
 	static const string FS_REF = "$profile:ARAG_FsRef.txt";
+	static const string FS_JOINTS = "$profile:ARAG_FsJoints.txt";	//!< anatomical joints for the reference model (fs_joints.py)
 	bool m_bFsNoRef;			//!< build the model from his current pose (the recorder making the reference)
 	IEntity m_FsPoseSource;		//!< whose skeleton gives the pose (default: the soldier we skin)
 
@@ -6518,6 +6519,9 @@ class ARAG_RagdollEntity : GenericEntity
 		}
 		f.Close();
 		int nl = fs.m_aL.Count();
+		// ANATOMICAL JOINTS (swing-twist cones, soft stops) - written for this reference model by fs_joints.py
+		if (ARAG_RagdollSettings.s_bAnatJoints && fs.LoadJoints(ARAG_RagdollSettings.Resolve(FS_JOINTS)))
+			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] anatomical joints loaded (%2)", m_sTag, FS_JOINTS), LogLevel.NORMAL);
 		if (bad || found != nb || nl == 0 || corr.Count() != nl * 3)
 		{
 			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] reference model %2 does not fit this body (%3 of %4 bodies, %5 links) - built from his pose instead", m_sTag, FS_REF, found, nb, nl), LogLevel.WARNING);

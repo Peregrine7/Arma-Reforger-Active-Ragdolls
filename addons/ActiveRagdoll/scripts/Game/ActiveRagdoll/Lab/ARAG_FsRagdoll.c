@@ -39,6 +39,15 @@ class ARAG_FsLink
 	bool m_bLim;
 	vector m_vLo;			//!< limits, rad (x flex, y twist, z side); a hinge uses [0]
 	vector m_vHi;
+	// ANATOMICAL joint (ARAG_FsJoints.txt, fs_joints.py): 1 ball = swing-twist cone, 2 hinge = soft stops on m_vLo / Hi
+	int m_iAnat;
+	vector m_vAn;			//!< ball: the segment's NEUTRAL direction (rest coords)
+	vector m_vAf;			//!< ball: flex axis (+ forward)
+	vector m_vAa;			//!< ball: abduction axis (+ away from the midline)
+	vector m_vAc;			//!< ball: the segment's long axis (child coords)
+	vector m_vAs;			//!< ball: (flex-, flex+, abd-) rad
+	vector m_vAt;			//!< ball: (abd+, twist-, twist+) rad
+	float m_fAts = 1;		//!< ball: twist sign (+ = external rotation)
 	ref array<vector> m_aCp = {};		//!< contact sphere centres, link coords
 	ref array<float> m_aCr = {};
 	ref array<vector> m_aAnchor = {};	//!< friction anchor per sphere (world)
@@ -130,8 +139,10 @@ class ARAG_FsRagdoll
 	float m_fBaseKd = 2;
 	float m_fLinDamp = 0.05;	//!< body damping: f = -c m v at the COM (implicit)
 	float m_fAngDamp = 0.85;	//!< body damping: tau = -c Ic w (implicit)
-	float m_fLimKp = 1500;
+	float m_fLimKp = 1500;		//!< the HARD stop past a limit (N m / rad)
 	float m_fLimKd = 60;
+	float m_fLimSoftK = 100;	//!< anatomical joints: the SOFT band's spring stiffness where it reaches the limit
+	float m_fLimBand = 0.174533;	//!< anatomical joints: soft band inside each limit (rad, at most a quarter of the range)
 	vector m_vForce;		//!< total ground force last step (world)
 	vector m_vOrigin;		//!< where he stands (x, z); y = the real ground
 	vector m_vPush;			//!< extra world force on the chest's centre of mass (push test)
@@ -470,6 +481,172 @@ class ARAG_FsRagdoll
 		l.m_aAnchor.Insert(vector.Zero);
 		l.m_aNrm.Insert(vector.Up);
 		l.m_aHas.Insert(false);
+	}
+
+	//! a stop x rad into its soft band (the limit at x = band): torque magnitude and stiffness (fs_joints.soft_stop)
+	void SoftStop(float x, float band, out float T, out float k)
+	{
+		T = 0;
+		k = 0;
+		if (x <= 0)
+			return;
+		if (x <= band)
+		{
+			T = m_fLimSoftK * x * x / (2 * band);
+			k = m_fLimSoftK * x / band;
+			return;
+		}
+		T = m_fLimSoftK * band * 0.5 + (m_fLimSoftK + m_fLimKp) * (x - band);
+		k = m_fLimSoftK + m_fLimKp;
+	}
+
+	//! ANATOMICAL ball limit (fs_joints.ball_terms): the swing of the segment from its neutral direction inside an
+	//! elliptical cone (flex / abduction, each side its own range), the twist about the segment in its range; soft
+	//! band + hard stop, implicit. Adds the generalized torque (child coords) to tau and its matrix to Dadd.
+	protected void AnatBall(ARAG_FsLink l, float h, inout vector tau, out vector Dadd[3])
+	{
+		Dadd[0] = vector.Zero;
+		Dadd[1] = vector.Zero;
+		Dadd[2] = vector.Zero;
+		float q[4];
+		for (int k = 0; k < 4; k++)
+			q[k] = l.m_Q[k];
+		if (q[0] < 0)
+		{
+			for (int k2 = 0; k2 < 4; k2++)
+				q[k2] = -q[k2];
+		}
+		vector Rq[3];
+		QRot(q, Rq);
+		vector d = MV(Rq, l.m_vAc);
+		vector cr = Cr(l.m_vAn, d);
+		float sn = cr.Length();
+		vector qd = l.m_vQd;
+		if (sn > 1e-9)
+		{
+			float ang = Math.Atan2(sn, vector.Dot(l.m_vAn, d));
+			vector u = cr / sn;
+			float f = ang * vector.Dot(u, l.m_vAf);
+			float a = ang * vector.Dot(u, l.m_vAa);
+			float F = -l.m_vAs[0];
+			if (f > 0)
+				F = l.m_vAs[1];
+			float A = -l.m_vAs[2];
+			if (a > 0)
+				A = l.m_vAt[0];
+			float fr = f / Math.Max(F, 0.001);
+			float ar = a / Math.Max(A, 0.001);
+			float r = Math.Sqrt(fr * fr + ar * ar);
+			if (r > 1e-9)
+			{
+				float rlim = ang / r;
+				float b = Math.Min(m_fLimBand, 0.25 * rlim);
+				float x = ang - (rlim - b);
+				if (x > 0)
+				{
+					float T;
+					float ks;
+					SoftStop(x, b, T, ks);
+					float dl = m_fLimKd * Math.Min(x / b, 1);
+					vector uc = MtV(Rq, u);
+					float v = vector.Dot(qd, uc);
+					tau = tau - uc * (T + ks * h * v + dl * v);
+					float m = h * dl + h * h * ks;
+					Dadd[0] = Dadd[0] + uc * (m * uc[0]);
+					Dadd[1] = Dadd[1] + uc * (m * uc[1]);
+					Dadd[2] = Dadd[2] + uc * (m * uc[2]);
+				}
+			}
+		}
+		vector c = l.m_vAc;
+		float tw = l.m_fAts * 2 * Math.Atan2(q[1] * c[0] + q[2] * c[1] + q[3] * c[2], q[0]);
+		float tmin = l.m_vAt[1];
+		float tmax = l.m_vAt[2];
+		float bt = Math.Min(m_fLimBand, 0.25 * (tmax - tmin));
+		float qc = vector.Dot(qd, c);
+		for (int side = 0; side < 2; side++)
+		{
+			float sgm = 1;
+			float xt = tw - (tmax - bt);
+			if (side == 1)
+			{
+				sgm = -1;
+				xt = (tmin + bt) - tw;
+			}
+			if (xt <= 0)
+				continue;
+			float Tt;
+			float kt;
+			SoftStop(xt, bt, Tt, kt);
+			float dlt = m_fLimKd * Math.Min(xt / bt, 1);
+			float gs = sgm * l.m_fAts;
+			float vt = gs * qc;
+			tau = tau - c * (gs * (Tt + kt * h * vt + dlt * vt));
+			float mt = h * dlt + h * h * kt;
+			Dadd[0] = Dadd[0] + c * (mt * c[0]);
+			Dadd[1] = Dadd[1] + c * (mt * c[1]);
+			Dadd[2] = Dadd[2] + c * (mt * c[2]);
+		}
+	}
+
+	//! the ANATOMICAL JOINTS file (fs_joints.py): swing-twist cones on the balls, ranges + soft stops on the hinges.
+	//! Lines: "joints n soft K band B", "ball i name n(3) flex(3) abd(3) seg(3) ranges(6) tsign", "hinge i name lo hi"
+	bool LoadJoints(string path)
+	{
+		if (!FileIO.FileExists(path))
+			return false;
+		FileHandle f = FileIO.OpenFile(path, FileMode.READ);
+		if (!f)
+			return false;
+		int nOk = 0;
+		string line;
+		while (f.ReadLine(line) >= 0)
+		{
+			array<string> t = {};
+			line.Split(" ", t, true);
+			if (t.IsEmpty() || t[0].StartsWith("#"))
+				continue;
+			if (t[0] == "joints")
+			{
+				for (int k = 1; k + 1 < t.Count(); k++)
+				{
+					if (t[k] == "soft")
+						m_fLimSoftK = t[k + 1].ToFloat();
+					else if (t[k] == "band")
+						m_fLimBand = t[k + 1].ToFloat();
+				}
+				continue;
+			}
+			if (t.Count() < 3)
+				continue;
+			int li = t[1].ToInt();
+			if (li < 0 || li >= m_aL.Count() || m_aL[li].m_sName != t[2])
+				continue;
+			ARAG_FsLink l = m_aL[li];
+			if (t[0] == "ball" && t.Count() >= 22 && l.m_iType == 1)
+			{
+				l.m_vAn = Vector(t[3].ToFloat(), t[4].ToFloat(), t[5].ToFloat());
+				l.m_vAf = Vector(t[6].ToFloat(), t[7].ToFloat(), t[8].ToFloat());
+				l.m_vAa = Vector(t[9].ToFloat(), t[10].ToFloat(), t[11].ToFloat());
+				l.m_vAc = Vector(t[12].ToFloat(), t[13].ToFloat(), t[14].ToFloat());
+				l.m_vAs = Vector(t[15].ToFloat(), t[16].ToFloat(), t[17].ToFloat());
+				l.m_vAt = Vector(t[18].ToFloat(), t[19].ToFloat(), t[20].ToFloat());
+				l.m_fAts = t[21].ToFloat();
+				l.m_iAnat = 1;
+				l.m_bLim = false;
+				nOk++;
+			}
+			else if (t[0] == "hinge" && t.Count() >= 5 && l.m_iType == 2)
+			{
+				l.m_vLo = Vector(t[3].ToFloat(), 0, 0);
+				l.m_vHi = Vector(t[4].ToFloat(), 0, 0);
+				l.m_bLim = true;
+				l.m_iAnat = 2;
+				nOk++;
+			}
+		}
+		f.Close();
+		return nOk > 0;
 	}
 
 	protected void Lim(int li, vector lo, vector hi)
@@ -908,6 +1085,8 @@ class ARAG_FsRagdoll
 				f.WriteLine(string.Format("sphere %1", i) + V3(l.m_aCp[c]) + string.Format(" %1", l.m_aCr[c]));
 			if (l.m_bLim)
 				f.WriteLine(string.Format("limit %1", i) + V3(l.m_vLo) + V3(l.m_vHi));
+			if (l.m_iAnat == 1)
+				f.WriteLine(string.Format("anat %1 ball", i) + V3(l.m_vAn) + V3(l.m_vAf) + V3(l.m_vAa) + V3(l.m_vAc) + V3(l.m_vAs) + V3(l.m_vAt) + string.Format(" %1", l.m_fAts));
 		}
 		f.WriteLine("root" + V3(m_aL[0].m_vPos));
 		f.Close();
@@ -1344,7 +1523,10 @@ class ARAG_FsRagdoll
 					kdd[bx] = kdx + jdb;
 					kpd[bx] = kpx;
 				}
-				if (lj.m_bLim)
+				vector Dadd[3];
+				if (lj.m_iAnat == 1)
+					AnatBall(lj, h, tau, Dadd);
+				else if (lj.m_bLim)
 				{
 					vector ang = QLog(lj.m_Q);
 					for (int ax = 0; ax < 3; ax++)
@@ -1367,6 +1549,9 @@ class ARAG_FsRagdoll
 				D[0] = D[0] + Vector(h * kdd[0] + h * h * kpd[0], 0, 0);
 				D[1] = D[1] + Vector(0, h * kdd[1] + h * h * kpd[1], 0);
 				D[2] = D[2] + Vector(0, 0, h * kdd[2] + h * h * kpd[2]);
+				D[0] = D[0] + Dadd[0];
+				D[1] = D[1] + Dadd[1];
+				D[2] = D[2] + Dadd[2];
 				Inv3(D, lj.m_Di);
 				lj.m_vUu = tau - lj.m_vPn;
 				// Ia = IA - U Di U^T: A - A Di A, B - A Di B, C - B^T Di B
@@ -1418,7 +1603,34 @@ class ARAG_FsRagdoll
 				}
 				float kd1 = kdp + jdh;
 				float tau1 = tp1 - jdh * qd1;
-				if (lj.m_bLim)
+				if (lj.m_iAnat == 2)
+				{
+					// ANATOMICAL hinge: soft band inside the range, hard stop past it
+					float lo1 = lj.m_vLo[0];
+					float hi1 = lj.m_vHi[0];
+					float b1 = Math.Min(m_fLimBand, 0.25 * (hi1 - lo1));
+					for (int hs = 0; hs < 2; hs++)
+					{
+						float sg1 = 1;
+						float x1 = lj.m_fAng - (hi1 - b1);
+						if (hs == 1)
+						{
+							sg1 = -1;
+							x1 = (lo1 + b1) - lj.m_fAng;
+						}
+						if (x1 <= 0)
+							continue;
+						float T1;
+						float k1;
+						SoftStop(x1, b1, T1, k1);
+						float dl1 = m_fLimKd * Math.Min(x1 / b1, 1);
+						float v1 = sg1 * qd1;
+						tau1 = tau1 - sg1 * (T1 + k1 * h * v1 + dl1 * v1);
+						kd1 = kd1 + dl1;
+						kp1 = kp1 + k1;
+					}
+				}
+				else if (lj.m_bLim)
 				{
 					float ex1 = 0;
 					if (lj.m_fAng > lj.m_vHi[0])

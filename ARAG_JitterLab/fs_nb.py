@@ -137,7 +137,72 @@ def fk(par, jtype, axis, tree, rr, q, pos, R, P):
 
 
 @njit(cache=True)
+def soft_stop(x, band, k_soft, k_hard):
+    """(torque magnitude, stiffness) of a stop x rad into its band (limit at x = band) - fs_joints.soft_stop"""
+    if x <= 0:
+        return 0.0, 0.0
+    if x <= band:
+        return k_soft * x * x / (2 * band), k_soft * x / band
+    return k_soft * band / 2 + (k_soft + k_hard) * (x - band), k_soft + k_hard
+
+
+@njit(cache=True)
+def anat_ball(q0, qd, nv, af, aa, cv, rng, ts, h, k_soft, k_hard, k_d, band, tau, D):
+    """ANATOMICAL ball limit (fs_joints.ball_terms): swing cone + twist range, soft band + hard stop; adds to tau / D"""
+    q = q0.copy()
+    if q[0] < 0:
+        q = -q
+    Rq = qrot(q)
+    d = Rq @ cv
+    cr = cross(nv, d)
+    sn = np.sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2])
+    if sn > 1e-9:
+        ang = np.arctan2(sn, nv[0] * d[0] + nv[1] * d[1] + nv[2] * d[2])
+        u = cr / sn
+        f = ang * (u[0] * af[0] + u[1] * af[1] + u[2] * af[2])
+        a = ang * (u[0] * aa[0] + u[1] * aa[1] + u[2] * aa[2])
+        F = rng[1] if f > 0 else -rng[0]
+        A = rng[3] if a > 0 else -rng[2]
+        r = np.sqrt((f / max(F, 1e-3)) ** 2 + (a / max(A, 1e-3)) ** 2)
+        if r > 1e-9:
+            rlim = ang / r
+            b = min(band, 0.25 * rlim)
+            x = ang - (rlim - b)
+            if x > 0:
+                T, k = soft_stop(x, b, k_soft, k_hard)
+                dl = k_d * min(x / b, 1.0)
+                uc = Rq.T @ u
+                v = qd[0] * uc[0] + qd[1] * uc[1] + qd[2] * uc[2]
+                g = T + k * h * v + dl * v
+                for r1 in range(3):
+                    tau[r1] -= g * uc[r1]
+                    for r2 in range(3):
+                        D[r1, r2] += (h * dl + h * h * k) * uc[r1] * uc[r2]
+    tw = ts * 2 * np.arctan2(q[1] * cv[0] + q[2] * cv[1] + q[3] * cv[2], q[0])
+    bt = min(band, 0.25 * (rng[5] - rng[4]))
+    qc = qd[0] * cv[0] + qd[1] * cv[1] + qd[2] * cv[2]
+    for side in range(2):
+        if side == 0:
+            sgm = 1.0
+            x = tw - (rng[5] - bt)
+        else:
+            sgm = -1.0
+            x = (rng[4] + bt) - tw
+        if x > 0:
+            T, k = soft_stop(x, bt, k_soft, k_hard)
+            dl = k_d * min(x / bt, 1.0)
+            gs = sgm * ts
+            v = gs * qc
+            g = gs * (T + k * h * v + dl * v)
+            for r1 in range(3):
+                tau[r1] -= g * cv[r1]
+                for r2 in range(3):
+                    D[r1, r2] += (h * dl + h * h * k) * cv[r1] * cv[r2]
+
+
+@njit(cache=True)
 def step(par, jtype, nd, axis, tree, rr, I6, com, Ic, mass, jd, lim_on, lim_lo, lim_hi,
+         an_kind, an_v, an_rng, an_ts,
          s_start, s_count, sph_p, sph_r, anc, has,
          pa_l, pb_l, pa_s, pb_s, p_rad,
          q, pos, qd, kp, kd, tmax, qt, angt, ext, prm,
@@ -345,11 +410,33 @@ def step(par, jtype, nd, axis, tree, rr, I6, com, Ic, mass, jd, lim_on, lim_lo, 
                 ang = qlog(q[i])
             else:
                 ang = np.array([q[i, 0]])
+            if an_kind[i] == 1:
+                # ANATOMICAL ball: swing cone + twist (fs_joints)
+                anat_ball(q[i], qd[i, :3], an_v[i, 0], an_v[i, 1], an_v[i, 2], an_v[i, 3], an_rng[i], an_ts[i],
+                          h, prm[15], lim_kp, lim_kd, prm[16], tau, D)
+            elif an_kind[i] == 2:
+                # ANATOMICAL hinge: soft band + hard stop on its range
+                lo = lim_lo[i, 0]
+                hi = lim_hi[i, 0]
+                b = min(prm[16], 0.25 * (hi - lo))
+                for side in range(2):
+                    if side == 0:
+                        sgm = 1.0
+                        x = ang[0] - (hi - b)
+                    else:
+                        sgm = -1.0
+                        x = (lo + b) - ang[0]
+                    if x > 0:
+                        T, kk = soft_stop(x, b, prm[15], lim_kp)
+                        dl = lim_kd * min(x / b, 1.0)
+                        vv = sgm * qd[i, 0]
+                        tau[0] -= sgm * (T + kk * h * vv + dl * vv)
+                        D[0, 0] += h * dl + h * h * kk
             for k in range(m):
                 tau[k] -= kb * qd[i, k]
                 kdd = kb
                 kpd = 0.0
-                if lim_on[i]:
+                if lim_on[i] and an_kind[i] == 0:
                     lo = lim_lo[i, k]
                     hi = lim_hi[i, k]
                     ex = 0.0
@@ -466,6 +553,22 @@ class NbSim:
             if l.lim is not None:
                 for k in range(len(l.lim)):
                     self.lim_lo[i, k], self.lim_hi[i, k] = l.lim[k]
+        # ANATOMICAL joints (fs_joints): 1 ball (n, flex axis, abd axis, segment; ranges; twist sign), 2 hinge (soft stops)
+        self.an_kind = np.zeros(n, np.int64)
+        self.an_v = np.zeros((n, 4, 3))
+        self.an_rng = np.zeros((n, 6))
+        self.an_ts = np.ones(n)
+        for i, l in enumerate(links):
+            j = getattr(l, 'anat', None)
+            if j is None:
+                continue
+            if j.kind == 'ball':
+                self.an_kind[i] = 1
+                self.an_v[i] = np.array([j.n, j.af, j.aa, j.c], float)
+                self.an_rng[i] = j.rng
+                self.an_ts[i] = j.tsign
+            else:
+                self.an_kind[i] = 2
         starts, counts, sp, sr = [], [], [], []
         idx = {}
         for i, l in enumerate(links):
@@ -487,7 +590,9 @@ class NbSim:
         self.pa_s = np.array([idx[(p[0], p[1])] for p in pr], np.int64)
         self.pb_s = np.array([idx[(p[2], p[3])] for p in pr], np.int64)
         self.p_rad = np.array([links[p[0]].contacts[p[1]][1] + links[p[2]].contacts[p[3]][1] for p in pr], float)
-        self.prm = np.array([h, k_n, c_n, k_t, c_t, mu, ground_y + skin, lim_kp, lim_kd, lin_damp, ang_damp, self_k, self_c, 0.0, 0.0])
+        import fs_joints
+        self.prm = np.array([h, k_n, c_n, k_t, c_t, mu, ground_y + skin, lim_kp, lim_kd, lin_damp, ang_damp, self_k, self_c, 0.0, 0.0,
+                             fs_joints.K_SOFT, np.radians(fs_joints.BAND_DEG)])
         self.h = h
         self.skin_ = skin
         # state
@@ -551,7 +656,7 @@ class NbSim:
 
     def step(self):
         step(self.par, self.jtype, self.nd, self.axis, self.tree, self.rr, self.I6, self.com, self.Ic, self.mass, self.jd,
-             self.lim_on, self.lim_lo, self.lim_hi, self.s_start, self.s_count, self.sph_p, self.sph_r, self.anc, self.has,
+             self.lim_on, self.lim_lo, self.lim_hi, self.an_kind, self.an_v, self.an_rng, self.an_ts, self.s_start, self.s_count, self.sph_p, self.sph_r, self.anc, self.has,
              self.pa_l, self.pb_l, self.pa_s, self.pb_s, self.p_rad,
              self.q, self.pos, self.qd, self.kp, self.kd, self.tmax, self.qt, self.angt, self.ext, self.prm,
              self.R, self.P, self.fn, self.force)

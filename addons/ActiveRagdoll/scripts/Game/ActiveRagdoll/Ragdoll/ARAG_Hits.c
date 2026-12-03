@@ -61,7 +61,7 @@ class ARAG_Hits
 			case ECharacterHitZoneGroup.RIGHTARM: return "right arm";
 			case ECharacterHitZoneGroup.LEFTLEG: return "left leg";
 			case ECharacterHitZoneGroup.RIGHTLEG: return "right leg";
-			case ECharacterHitZoneGroup.NECK: return "neck";
+			//case ECharacterHitZoneGroup.NECK: return "neck"; // I'd quite liike to have this as a unique category... maybe get straight from the hit zone's name instead of the group? (the group is what the game uses for damage multipliers)
 		}
 		return "-";
 	}

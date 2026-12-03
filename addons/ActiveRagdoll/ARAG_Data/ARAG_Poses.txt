@@ -22,7 +22,7 @@ reach|pose=NECK_GRAB_LR|eff=handL|to=neck|off=0 0 0.06|level=1
 reach|pose=NECK_GRAB_LR|eff=handR|to=neck|off=0 -0.08 0.07|level=1
 pose|name=REACH_R|def=free|level=1|trans=0.05
 pj|pose=REACH_R|key=upperArmR|mode=active|flex=80|abd=10|twist=0|level=0.85
-pj|pose=REACH_R|key=foreArmR|mode=free|flex=50|abd=5|twist=0|level=0.5
+pj|pose=REACH_R|key=foreArmR|mode=free|flex=0|abd=0|twist=0|level=0.5
 pj|pose=REACH_R|key=clavicleR|mode=active|flex=60|abd=0|twist=0|level=0.25
 reach|pose=REACH_R|eff=handL|to=neck|off=0 0 0.06|level=1
 anim|name=CLUTCH NECK|loop=1|keys=REACH_R:1,NECK_GRAB_LR:2,REACH_R:2

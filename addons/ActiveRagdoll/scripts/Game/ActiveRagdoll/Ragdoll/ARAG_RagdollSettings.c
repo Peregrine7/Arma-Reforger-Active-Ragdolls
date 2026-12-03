@@ -14,6 +14,7 @@ class ARAG_RagdollSettings
 	static string s_sFallPolicy = "$profile:ARAG_FsFall.txt";
 	static vector s_vFsGoal;		//!< AMP goal velocity (x right, z forward, m/s)
 	static bool s_bFsGoalFromMotion = true;	//!< ...or his own motion at the take-over (keeps doing what he was doing)
+	static bool s_bAnatJoints = true;	//!< anatomical joint limits (ARAG_FsJoints.txt) on the reference model
 	static float s_fPoseChanceNet = 0.25;	//!< RELEASE: incapacitated in a trained state - share that get a random pose instead of the net
 	static int s_iLog = 1;			//!< LOG: 0 none, 1 lite (one line per event + errors), 2 verbose (everything) - ARAG_Log
 	static bool s_bFate = true;		//!< RELEASE: game take-overs fade to fetal / limp (incap) or die by hit zone (off in NET TEST / lab)

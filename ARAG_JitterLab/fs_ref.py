@@ -192,7 +192,10 @@ def build_20body(dt=np.float32, foot_mass=1.1, scale_upper=1.0):
 class Sim:
     def __init__(self, links, dt=np.float32, h=1 / 60, k_n=2e5, c_n=3000.0, k_t=1e5, c_t=2000.0, mu=1.0, skin=0.003,
                  ground_y=0.0, base_kd=2.0, lim_kp=1500.0, lim_kd=60.0, lim_band=0.0, lin_damp=0.05, ang_damp=0.85,
-                 joint_damp=True, self_k=50000.0, self_c=600.0):
+                 joint_damp=True, self_k=50000.0, self_c=600.0, lim_soft=None, lim_bandw=None):
+        import fs_joints
+        self.lim_soft = float(fs_joints.K_SOFT if lim_soft is None else lim_soft)
+        self.lim_bandw = float(np.radians(fs_joints.BAND_DEG) if lim_bandw is None else lim_bandw)
         self.self_k, self.self_c = dt(self_k), dt(self_c)
         self.lin_damp, self.ang_damp, self.joint_damp = dt(lin_damp), dt(ang_damp), joint_damp
         self.base_kd, self.lim_kp, self.lim_kd, self.lim_band = dt(base_kd), dt(lim_kp), dt(lim_kd), dt(lim_band)
@@ -422,7 +425,20 @@ class Sim:
                 kdiag = np.full(S.shape[1], kb, dtype=dt)
                 kpdiag = np.zeros(S.shape[1], dtype=dt)
                 tau = tau - kb * self.qd[i]
-                if l.lim is not None:
+                anat = getattr(l, 'anat', None)
+                if anat is not None:
+                    # ANATOMICAL limits: swing-twist cone / hinge range, soft band + hard stop (fs_joints)
+                    import fs_joints
+                    if l.jtype == 'ball':
+                        tl, Dl = fs_joints.ball_terms(self.q[i], self.qd[i].astype(float), anat, float(h), self.lim_soft,
+                                                      float(self.lim_kp), float(self.lim_kd), self.lim_bandw)
+                    else:
+                        tl, dd = fs_joints.hinge_terms(float(self.q[i]), float(self.qd[i][0]), anat.lo, anat.hi, float(h),
+                                                       self.lim_soft, float(self.lim_kp), float(self.lim_kd), self.lim_bandw)
+                        tl, Dl = np.array([tl]), np.array([[dd]])
+                    tau = tau + tl.astype(dt)
+                    D = D + Dl.astype(dt)
+                elif l.lim is not None:
                     ang = qlog(self.q[i]) if l.jtype == 'ball' else np.array([self.q[i]], dtype=dt)
                     for k in range(S.shape[1]):
                         lo, hi = l.lim[k]
@@ -573,7 +589,7 @@ if __name__ == '__main__':
     print(r, f'{time.time() - t0:.1f}s')
 
 
-def load_model(path, dt=np.float32):
+def load_model(path, dt=np.float32, joints=True):
     """The model the ENGINE built from the soldier's bones (ARAG_FsRagdoll.Export): same links, frames, masses,
     spheres, limits - so a policy trained here runs on the same body there."""
     links = []
@@ -615,4 +631,8 @@ def load_model(path, dt=np.float32):
             root = np.array([float(x) for x in p[1:4]])
     if root is not None:
         links[0].root_pos = root
+    if joints:
+        # ANATOMICAL joints (swing-twist cones, anatomical hinge axes, soft stops): fs_joints.py - as the game
+        import fs_joints
+        fs_joints.attach(links)
     return links, skin
