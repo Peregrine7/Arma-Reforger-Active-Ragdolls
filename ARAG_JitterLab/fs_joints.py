@@ -45,18 +45,21 @@ BAND_DEG = 10.0          # soft band inside each limit (at most a quarter of the
 # flex- is extension, abd- adduction (clavicle: depression), twist- internal rotation (spine: turn left).
 # Typical active ranges (AAOS / clinical tables), the spine and neck split over their links.
 ROM = {
-    'spineLow': (-15, 30, -15, 15, -10, 10),
-    'spineHigh': (-10, 25, -12, 12, -15, 15),
-    'chest': (-10, 20, -10, 10, -15, 15),
-    'neck': (-30, 35, -25, 25, -40, 40),
-    'head': (-25, 20, -15, 15, -30, 30),
-    'clavicle': (-15, 15, -10, 30, -5, 5),
-    'upperArm': (-50, 170, -35, 160, -80, 60),
-    'thigh': (-20, 120, -25, 45, -35, 45),
+    # clinical ranges (AAOS tables), WIDENED to contain every recorded game clip + ~10 deg (mocap_library.py /
+    # 3 Dec): the game's animations twist the spine for aiming, splay the hips and fold the ankles in deep crouches,
+    # and twist the clavicle bone a lot (meaningless for our capsule) - we train on the game's own motion
+    'spineLow': (-15, 30, -15, 15, -45, 45),
+    'spineHigh': (-10, 45, -30, 30, -30, 30),
+    'chest': (-15, 25, -20, 20, -35, 35),
+    'neck': (-50, 35, -25, 25, -40, 40),
+    'head': (-25, 20, -15, 15, -60, 60),
+    'clavicle': (-25, 25, -15, 30, -110, 110),
+    'upperArm': (-90, 170, -35, 160, -80, 60),
+    'thigh': (-30, 125, -45, 85, -70, 55),
     'foreArm': (0, 145),      # elbow: straight .. bent
     'hand': (-60, 60),        # wrist: its one axis is the elbow's (the model's) - + swings the hand forward
-    'shin': (0, 140),         # knee: straight .. bent
-    'foot': (-50, 20),        # ankle: plantarflexion (toes down) .. dorsiflexion (toes up)
+    'shin': (0, 150),         # knee: straight .. bent
+    'foot': (-50, 65),        # ankle: plantarflexion (toes down) .. dorsiflexion (toes up; deep crouches)
 }
 
 

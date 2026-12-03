@@ -7275,6 +7275,8 @@ class ARAG_RagdollEntity : GenericEntity
 				ph.EnableGravity(false);
 				ph.SetDamping(0, 0);
 				ph.SetActive(ActiveState.ALWAYS_ACTIVE);
+				// CONTINUOUS collision: a proxy driven fast (a falling body) must not pass through a floor slab
+				ph.EnableCCD(0.02, Math.Max(b.m_fRadius * 0.8, 0.02));
 			}
 			else
 				ph.ChangeSimulationState(SimulationState.COLLISION);

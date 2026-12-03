@@ -20,6 +20,14 @@ class ARAG_FsWorld
 	static float s_fReach = 0.03;		//!< m: a sphere takes a plane when it is within this of it (or inside)
 	static float s_fKeep = 0.10;		//!< m: a plane is kept while some sphere of its link is within this of it
 	static float s_fSlide = 0.30;		//!< m: ...and no further sideways from where it was last reported
+	//! WALLS / SIDES are planes, but the object is not: past a box's edge its side does not go on forever. A sphere
+	//! whose centre is further BEHIND a side than this is on another face (on a chair seat, the seat's side must not
+	//! shove it off). FLOORS have no such limit - a body half through a floor must still be pushed up by it
+	static float s_fBehindWall = 0.5;	//!< x the sphere's radius
+	//! the SAME FLOOR from the wrong side: a horizontal surface under an upward one of the same object, at the same
+	//! spot (its underside, or the floor seen from below) is not a floor for us
+	static float s_fSameSpot = 0.15;	//!< m sideways
+	static float s_fSlabDepth = 1.0;	//!< m: how far under a known floor its underside may be
 	static float s_fPlaneLife = 30.0;	//!< s: a safety net only - refreshed by the engine at least this often (solver time)
 	static float s_fGuessLife = 0.15;	//!< s: a plane the ray could not confirm (the proxy itself inside) lasts this long
 	static float s_fLightKg = 20;		//!< dynamic objects lighter than this are ignored (rifles, helmets, cans)
@@ -213,6 +221,26 @@ class ARAG_FsWorld
 					n = -n;
 			}
 		}
+		if (Math.AbsFloat(n[1]) > 0.7)
+		{
+			if (!FloorSurfaceOk(li, other, p, n))
+				return;
+			// it may have removed planes: count this link's again
+			count = 0;
+			oldest = -1;
+			oldT = 1e9;
+			for (int q = 0; q < m_aPl.Count(); q++)
+			{
+				if (m_aPl[q] != li)
+					continue;
+				count++;
+				if (m_aPt[q] < oldT)
+				{
+					oldT = m_aPt[q];
+					oldest = q;
+				}
+			}
+		}
 		int at = -1;
 		if (count >= MAX_PLANES && oldest >= 0)
 			at = oldest;
@@ -236,6 +264,64 @@ class ARAG_FsWorld
 		m_aPe[at] = other;
 		m_aPt[at] = now;
 		m_aPv[at] = ok;
+	}
+
+	//! a HORIZONTAL surface (p, n) of object e for link li: is it a floor we may use? Not if this object already has
+	//! an UPWARD surface for this link at the same spot that is higher (then this one is its underside, or - facing
+	//! down at about that height - the floor seen from below). A new upward surface that is higher replaces those
+	bool FloorSurfaceOk(int li, IEntity e, vector p, vector n)
+	{
+		for (int k = m_aPl.Count() - 1; k >= 0; k--)
+		{
+			if (m_aPl[k] != li || m_aPe[k] != e)
+				continue;
+			vector pn = m_aPn[k];
+			if (pn[1] < 0.7)
+				continue;		// only known FLOORS decide
+			vector d = p - m_aPp[k];
+			float dh = d[1];
+			d[1] = 0;
+			if (d.Length() > s_fSameSpot)
+				continue;
+			if (n[1] < 0 && Math.AbsFloat(dh) < 0.1)
+				return false;	// the known floor, seen from below
+			if (n[1] > 0 && dh < -0.05 && dh > -s_fSlabDepth)
+				return false;	// under a known floor: its underside
+		}
+		if (n[1] > 0)
+		{
+			// a higher floor here: the lower "floors" and the downward copies of this one go
+			for (int j = m_aPl.Count() - 1; j >= 0; j--)
+			{
+				if (m_aPl[j] != li || m_aPe[j] != e)
+					continue;
+				vector qn = m_aPn[j];
+				if (Math.AbsFloat(qn[1]) < 0.7)
+					continue;
+				vector dq = m_aPp[j] - p;
+				float dqh = dq[1];
+				dq[1] = 0;
+				if (dq.Length() > s_fSameSpot)
+					continue;
+				bool under = qn[1] > 0 && dqh < -0.05 && dqh > -s_fSlabDepth;
+				bool below = qn[1] < 0 && Math.AbsFloat(dqh) < 0.1;
+				if (under || below)
+					RemovePlane(j);
+			}
+		}
+		return true;
+	}
+
+	protected void RemovePlane(int k)
+	{
+		m_aPl.Remove(k);
+		m_aPp.Remove(k);
+		m_aPn.Remove(k);
+		m_aPpL.Remove(k);
+		m_aPnL.Remove(k);
+		m_aPe.Remove(k);
+		m_aPt.Remove(k);
+		m_aPv.Remove(k);
 	}
 
 	//! DIAGNOSTIC: what link li's spheres stand on (world planes: confirmed / guessed; the ground)
@@ -334,7 +420,7 @@ class ARAG_FsWorld
 				float bestPen = -s_fReach;
 				for (int k = 0; k < m_aPl.Count(); k++)
 				{
-					if (m_aPl[k] != i || !OnPlane(k, cw))
+					if (m_aPl[k] != i || !OnPlane(k, cw, r))
 						continue;
 					float pen = r - vector.Dot(m_aPn[k], cw - m_aPp[k]);
 					if (pen > bestPen)
@@ -412,12 +498,19 @@ class ARAG_FsWorld
 		return w;
 	}
 
-	//! a sphere centre (world) over plane k: no further sideways from its reported point than s_fSlide
-	protected bool OnPlane(int k, vector cw)
+	//! plane k is this sphere's (centre cw, radius r): no further sideways from its reported point than s_fSlide, and -
+	//! for a WALL / SIDE only - not behind it (then the sphere is on another face of the object)
+	protected bool OnPlane(int k, vector cw, float r)
 	{
 		vector d = cw - m_aPp[k];
-		vector lat = d - m_aPn[k] * vector.Dot(d, m_aPn[k]);
-		return lat.Length() <= s_fSlide;
+		float h = vector.Dot(d, m_aPn[k]);
+		vector lat = d - m_aPn[k] * h;
+		if (lat.Length() > s_fSlide)
+			return false;
+		vector pn = m_aPn[k];
+		if (Math.AbsFloat(pn[1]) > 0.7)
+			return true;		// a floor / ceiling: any depth
+		return h >= -s_fBehindWall * r;
 	}
 
 	//! some sphere of plane k's link is within gap of it (and over it)
@@ -428,7 +521,7 @@ class ARAG_FsWorld
 		for (int c = 0; c < l.m_aCp.Count(); c++)
 		{
 			vector cw = org + l.m_vP + ARAG_FsRagdoll.MV(l.m_R, l.m_aCp[c]);
-			if (!OnPlane(k, cw))
+			if (!OnPlane(k, cw, l.m_aCr[c]))
 				continue;
 			if (vector.Dot(m_aPn[k], cw - m_aPp[k]) - l.m_aCr[c] < gap)
 				return true;
