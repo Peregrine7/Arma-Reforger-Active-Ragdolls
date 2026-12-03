@@ -162,7 +162,7 @@ def compute(links):
         else:
             # the model's hinge axis (child coords; world at rest = Rw x it); + anatomical flexion = sgn x its angle
             a_w = unit(Rw @ np.asarray(l.axis if l.axis is not None else (1, 0, 0), float))
-            sgn = 1.0 if a_w @ turn_axis(pseg, m_flex) > 0 else -1.0
+            sgn = 1.0 if a_w @ turn_axis(c_w, m_flex) > 0 else -1.0      # the CHILD segment's end moving toward m_flex
             ax_w = a_w * sgn
             # the reference angle: from neutral to the reference direction, about the axis (in its plane)
             npj = unit(n_w - ax_w * (n_w @ ax_w))

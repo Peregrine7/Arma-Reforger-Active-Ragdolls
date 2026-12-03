@@ -10,6 +10,7 @@ import numpy as np
 from numba import njit
 
 G = 9.81
+DEPEN_SPEED = 1.5      # m/s (fs_ref.DEPEN_SPEED, ARAG_FsRagdoll.s_fDepenSpeed)
 
 
 @njit(cache=True)
@@ -290,6 +291,7 @@ def step(par, jtype, nd, axis, tree, rr, I6, com, Ic, mass, jd, lim_on, lim_lo, 
             if d <= 0:
                 has[s] = False
                 continue
+            d = min(d, DEPEN_SPEED * (h + cn / kn))     # depenetration cap (fs_ref / the game)
             vl = v[i, 3:] + cross(v[i, :3], rc)
             vw = Ri @ vl
             if not has[s]:

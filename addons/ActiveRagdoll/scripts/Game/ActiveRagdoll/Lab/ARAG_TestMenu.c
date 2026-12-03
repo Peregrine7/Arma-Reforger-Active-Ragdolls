@@ -268,7 +268,7 @@ class ARAG_TestMenu
 		else if (ARAG_RagdollSettings.s_bTestCam)
 			ARAG_DirectorCam.FocusOn(ARAG_TestCourse.Station(1), 22);	// the course, while you choose
 		m_iItem = 0;
-		DbgUI.Begin("Active Ragdoll tests", 10, 320);
+		DbgUI.Begin("Active Ragdoll - TEST SUITE", 10, 320);
 		DbgUI.Text("Up/Down select | Enter run/open | Left/Right or Tab: tab / setting | Backspace back");
 		if (m_Run)
 			DrawRunning();

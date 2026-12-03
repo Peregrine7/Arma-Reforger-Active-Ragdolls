@@ -1,22 +1,30 @@
 //------------------------------------------------------------------------------------------------
-//! The WORLD around our Featherstone ragdoll, once a frame (the solver itself only knows the terrain):
-//!  - OBJECTS: walls, floors, rocks, props, vehicles. Each contact sphere is tested against the world with the
-//!    game's own trace (sphere overlap, the vanilla RAGDOLL collision layer). A touching sphere gets a contact
-//!    plane (point, normal, the object's velocity there); the solver pushes on it like the ground, and the
-//!    impulse it puts into a movable object (a car, a crate) is handed back to that object.
+//! The WORLD around our Featherstone ragdoll (the solver itself only knows the terrain):
+//!  - OBJECTS through the ENGINE: our body entities are PROXIES - dynamic bodies, no gravity, driven every frame to
+//!    the solver's pose (SetTargetMatrix). The engine collides them with the real collision meshes (buildings,
+//!    rocks, props, vehicles) natively and reports CONTACTS (EOnContact: point, normal). Each contact becomes a
+//!    PLANE on that link. A plane is KEPT by geometry, not by the engine's reports: while a sphere of that link
+//!    is near it and has not slid off sideways (a surface, once found, is there - the engine may skip a step, or
+//!    be paused). Every frame each contact sphere takes the deepest plane within reach, and the solver pushes on
+//!    it like the ground. The engine also pushes movable objects (a car, a crate) through the proxies,
+//!    with the proxies' real masses - nothing is handed back by script.
 //!  - FLOORS that are entities (buildings, bridges): one ray down from the pelvis - the net's height input.
 //!  - WATER: buoyancy and drag per link (the game's water surface: ocean, ponds, rivers).
-//! Cost: one whole-body overlap test per frame; links and spheres are only tested when that one hits.
+//! Cost: no script traces for contacts at all; one ray a frame for the floor.
 //------------------------------------------------------------------------------------------------
 class ARAG_FsWorld
 {
 	static float s_fBuoyancy = 1.02;	//!< x his weight when fully under (a body with lungs + clothing floats low)
 	static float s_fWaterDrag = 2.0;	//!< linear water drag, 1/s (x link mass)
 	static float s_fWaterDrag2 = 15.0;	//!< quadratic water drag per link, N s^2 / m^2
+	static float s_fReach = 0.03;		//!< m: a sphere takes a plane when it is within this of it (or inside)
+	static float s_fKeep = 0.10;		//!< m: a plane is kept while some sphere of its link is within this of it
+	static float s_fSlide = 0.30;		//!< m: ...and no further sideways from where it was last reported
+	static float s_fPlaneLife = 30.0;	//!< s: a safety net only - refreshed by the engine at least this often (solver time)
+	static float s_fGuessLife = 0.15;	//!< s: a plane the ray could not confirm (the proxy itself inside) lasts this long
 	static float s_fLightKg = 20;		//!< dynamic objects lighter than this are ignored (rifles, helmets, cans)
-	static float s_fMargin = 0.02;		//!< m, test spheres this much bigger (contacts start just before touching)
-	static float s_fMaxHandBack = 1200;	//!< N s per object per frame we may push back (80 kg at 15 m/s)
 	static float s_fMaxSurfaceSpeed = 25;	//!< m/s, a contact surface faster than this is treated as this fast
+	static const int MAX_PLANES = 8;	//!< per link
 
 	//! finite and not absurd
 	static bool Sane(vector v, float lim)
@@ -37,23 +45,20 @@ class ARAG_FsWorld
 	float m_fWaterY;					//!< world y of the water surface (when m_bWater)
 	float m_fWaterDepth;				//!< m of water above his pelvis (negative = pelvis above it)
 	int m_iTouching;					//!< spheres touching an object this frame
-	protected ref TraceSphere m_Tr = new TraceSphere();
+	int m_iPlanes;						//!< contact planes alive this frame
 	protected ref TraceParam m_Ray = new TraceParam();
-	protected ref TraceSphere m_Sw = new TraceSphere();
-	protected ref array<IEntity> m_aNear = {};	//!< this frame's candidate objects (entity query around the body)
-	protected ref array<IEntity> m_aSticky = {};	//!< objects touched lately (kept as candidates STICKY_T s)
-	protected ref array<float> m_aStickyT = {};
+	protected ref array<IEntity> m_aNear = {};
+	// CONTACT PLANES (from the engine), flat: link, point (world), normal (out of the object, toward us), object, time
+	protected ref array<int> m_aPl = {};
+	protected ref array<vector> m_aPp = {};
+	protected ref array<vector> m_aPn = {};
+	protected ref array<vector> m_aPpL = {};	//!< the same in the OBJECT's frame (a plane on a car / a door moves with it)
+	protected ref array<vector> m_aPnL = {};
+	protected ref array<IEntity> m_aPe = {};
+	protected ref array<float> m_aPt = {};
+	protected ref array<bool> m_aPv = {};	//!< confirmed by a ray (else a guess, short-lived)
 	protected float m_fClock;
-	protected float m_fNextFull;			//!< next full-world sweep pass (finds what the entity query misses)
-	static const float STICKY_T = 1.0;
-	static const float FULL_EVERY = 0.2;
-	static const float AHEAD = 0.02;			//!< m: each sweep ends this far past the sphere, against the surface
-	protected ref array<vector> m_aPrev = {};	//!< per sphere (flat): its centre last frame (world)
-	protected ref array<bool> m_aPrevOk = {};
-	static const float LIFT = 0.08;
-	static const float KEEP = 0.015;	//!< m: a contact is kept until its sphere is this far clear of the surface		//!< m: each sweep starts this far back along the surface it touched last frame
-	protected ref array<IEntity> m_aEnt = {};	//!< per sphere (flat): the object it touches
-	protected ref array<int> m_aBase = {};		//!< per link: its first sphere in m_aEnt
+	protected IEntity m_eOnly;			//!< the ray's one object			//!< s: the solver's own time (planes age with it, not the game's)
 
 	void Init(ARAG_FsRagdoll fs, IEntity character, array<IEntity> own)
 	{
@@ -61,24 +66,20 @@ class ARAG_FsWorld
 		m_Char = character;
 		m_aOwn.Copy(own);
 		fs.m_bWorld = true;
-		int k = 0;
 		foreach (ARAG_FsLink l : fs.m_aL)
-		{
 			fs.EnsureWorld(l);
-			m_aBase.Insert(k);
-			for (int c = 0; c < l.m_aCp.Count(); c++)
-			{
-				m_aEnt.Insert(null);
-				m_aPrev.Insert(vector.Zero);
-				m_aPrevOk.Insert(false);
-			}
-			k += l.m_aCp.Count();
-		}
 	}
 
-	//! trace filter: not us, not characters (their capsules / other bodies), not the analytic test ramps
-	bool Filter(notnull IEntity e, vector start = "0 0 0", vector dir = "0 0 0")
+	protected float Now()
 	{
+		return m_fClock;
+	}
+
+	//! what our contacts may push on: not us, not characters (their capsules), not the analytic test ramps
+	bool Wanted(IEntity e)
+	{
+		if (!e)
+			return false;
 		IEntity root = e.GetRootParent();
 		if (m_Char && (e == m_Char || root == m_Char))
 			return false;
@@ -88,189 +89,284 @@ class ARAG_FsWorld
 			return false;
 		if (ARAG_SlopePatch.IsRamp(e))
 			return false;
+		if (GenericTerrainEntity.Cast(e))
+			return false;	// the terrain: the solver's own ground contact
 		Physics ph = e.GetPhysics();
 		if (ph && ph.IsDynamic() && ph.GetMass() < s_fLightKg)
-			return false;
+			return false;	// a rifle, a helmet, a can: pushed by the proxies, never pushing back on the body
 		return true;
 	}
 
-	//! sphere overlap at c (world): the object, its normal (pointing out of it, toward c) and how deep
-	protected bool Overlap(vector c, float r, out vector n, out float depth, out IEntity ent)
+	//! the confirming ray: only the contact's own object (or a part of the same thing)
+	bool FilterOnly(notnull IEntity e, vector start = "0 0 0", vector dir = "0 0 0")
 	{
-		m_Tr.Start = c;
-		m_Tr.End = c;
-		m_Tr.Radius = r;
-		m_Tr.Flags = TraceFlags.ENTS;
-		m_Tr.LayerMask = EPhysicsLayerDefs.Ragdoll;
-		m_Tr.TraceEnt = null;
-		m_Tr.ContactPoint = vector.Zero;
-		m_Tr.TraceNorm = vector.Zero;
-		float res = GetGame().GetWorld().TracePosition(m_Tr, Filter);
-		if (res >= 0 || !m_Tr.TraceEnt)
+		if (!m_eOnly)
 			return false;
-		ent = m_Tr.TraceEnt;
-		depth = -res;
-		if (!(depth == depth) || depth > 0.5)
-			depth = 0.5;
-		n = m_Tr.TraceNorm;
-		if (n.LengthSq() < 1e-8)
-			n = c - m_Tr.ContactPoint;
-		if (n.LengthSq() < 1e-8)
-			n = vector.Up;
-		n.Normalize();
-		if (m_Tr.ContactPoint.LengthSq() > 0 && vector.Dot(c - m_Tr.ContactPoint, n) < 0)
-			n = -n;
-		if (!Sane(n, 2))
-			n = vector.Up;
-		return true;
+		return e == m_eOnly || e.GetRootParent() == m_eOnly.GetRootParent();
 	}
 
-	//! SWEPT sphere a -> b (world): the first surface it meets - fraction, the surface normal (facing back along
-	//! the sweep) and the object. False when nothing is hit
-	protected bool Sweep(vector a, vector b, float r, out float frac, out vector n, out IEntity ent)
+	//! the same as a trace filter (the floor ray)
+	bool Filter(notnull IEntity e, vector start = "0 0 0", vector dir = "0 0 0")
 	{
-		m_Sw.Start = a;
-		m_Sw.End = b;
-		m_Sw.Radius = r;
-		m_Sw.Flags = TraceFlags.ENTS;
-		m_Sw.LayerMask = EPhysicsLayerDefs.Ragdoll;
-		m_Sw.TraceEnt = null;
-		m_Sw.TraceNorm = vector.Zero;
-		frac = GetGame().GetWorld().TraceMove(m_Sw, Filter);
-		if (!m_Sw.TraceEnt || !(frac == frac) || frac >= 1)
-			return false;
-		n = m_Sw.TraceNorm;
-		if (!Sane(n, 2) || n.LengthSq() < 1e-6)
-			return false;
-		n.Normalize();
-		if (vector.Dot(n, b - a) > 0)
-			n = -n;
-		ent = m_Sw.TraceEnt;
-		return true;
+		return Wanted(e);
 	}
 
-	//! once a frame, before the solver steps
+	static float s_fUnderFloor = 0.25;	//!< m: a link this far below a floor-like plane is really under it
+	static const float RAY_OUT = 0.3;	//!< m: the confirming ray starts this far out along the normal
+	int m_iRays;						//!< confirming rays cast / confirmed (diagnostic)
+	int m_iRaysOk;
+
+	//! the ENGINE reports a contact on one of our proxies (link li, its proxy entity). A surface we already know
+	//! (this object, here) is only refreshed. A NEW one is MEASURED: one ray from the proxy's centre (the engine
+	//! keeps the proxy out of things) through the contact point - where it meets the object is the surface, its
+	//! normal (facing the proxy) the way out. If the proxy is itself inside (a deep start) the ray cannot tell: the
+	//! engine's normal is used (floor-like = up unless the link is clearly underneath) as a short-lived guess
+	void OnContact(int li, IEntity proxy, IEntity other, Contact contact)
+	{
+		if (!m_Fs || li < 0 || li >= m_Fs.m_aL.Count() || !Wanted(other))
+			return;
+		vector p = contact.Position;
+		vector n = contact.Normal;
+		if (!Sane(p, 1e6) || !Sane(n, 2) || n.LengthSq() < 1e-6)
+			return;
+		n.Normalize();
+		float now = Now();
+		int oldest = -1;
+		float oldT = 1e9;
+		int count = 0;
+		for (int i = 0; i < m_aPl.Count(); i++)
+		{
+			if (m_aPl[i] != li)
+				continue;
+			count++;
+			if (m_aPe[i] == other && Math.AbsFloat(vector.Dot(m_aPn[i], n)) > 0.9 && vector.Distance(m_aPp[i], p) < 0.08)
+			{
+				m_aPt[i] = now;		// known: still there
+				return;
+			}
+			if (m_aPt[i] < oldT)
+			{
+				oldT = m_aPt[i];
+				oldest = i;
+			}
+		}
+		// MEASURE it: along the contact's normal line, from RAY_OUT on the proxy's side (the proxy's own origin can
+		// sit at or under the floor: a foot, a body lying flat) to just past the contact
+		bool ok = false;
+		if (proxy)
+		{
+			vector pside = proxy.GetOrigin();
+			ARAG_FsLink lk = m_Fs.m_aL[li];
+			vector lc = m_Fs.m_vOrigin + lk.m_vP + ARAG_FsRagdoll.MV(lk.m_R, lk.m_vCom);
+			float sp = vector.Dot(pside - p, n);
+			if (Math.AbsFloat(sp) < 0.01)
+				sp = vector.Dot(lc - p, n);
+			vector ns = n;
+			if (sp < 0)
+				ns = -n;
+			if (Math.AbsFloat(n[1]) > 0.7 && ns[1] < 0 && vector.Dot(lc - p, -ns) > -s_fUnderFloor)
+				ns = -ns;		// a floor: from above, unless the link is clearly underneath
+			vector a = p + ns * RAY_OUT;
+			{
+				vector b = p - ns * 0.15;
+				m_eOnly = other;
+				m_Ray.Start = a;
+				m_Ray.End = b;
+				m_Ray.Flags = TraceFlags.ENTS;
+				m_Ray.LayerMask = EPhysicsLayerDefs.Ragdoll;
+				m_Ray.TraceEnt = null;
+				m_Ray.TraceNorm = vector.Zero;
+				float fr = GetGame().GetWorld().TraceMove(m_Ray, FilterOnly);
+				m_eOnly = null;
+				m_iRays++;
+				vector tn = m_Ray.TraceNorm;
+				if (m_Ray.TraceEnt && fr > 0.001 && fr < 1 && Sane(tn, 2) && tn.LengthSq() > 1e-6)
+				{
+					p = a + (b - a) * fr;
+					tn.Normalize();
+					if (vector.Dot(tn, a - p) < 0)
+						tn = -tn;
+					n = tn;
+					ok = true;
+					m_iRaysOk++;
+				}
+			}
+		}
+		if (!ok)
+		{
+			// a GUESS: floor-like = up (unless the link is clearly underneath), else the proxy's side
+			ARAG_FsLink l = m_Fs.m_aL[li];
+			vector cw = m_Fs.m_vOrigin + l.m_vP + ARAG_FsRagdoll.MV(l.m_R, l.m_vCom);
+			if (Math.AbsFloat(n[1]) > 0.7)
+			{
+				if (n[1] < 0)
+					n = -n;
+				if (vector.Dot(cw - p, n) < -s_fUnderFloor)
+					n = -n;
+			}
+			else
+			{
+				vector side = cw;
+				if (proxy)
+					side = proxy.GetOrigin();
+				if (vector.Dot(side - p, n) < 0)
+					n = -n;
+			}
+		}
+		int at = -1;
+		if (count >= MAX_PLANES && oldest >= 0)
+			at = oldest;
+		else
+		{
+			m_aPl.Insert(li);
+			m_aPp.Insert(p);
+			m_aPn.Insert(n);
+			m_aPpL.Insert(vector.Zero);
+			m_aPnL.Insert(vector.Zero);
+			m_aPe.Insert(other);
+			m_aPt.Insert(now);
+			m_aPv.Insert(ok);
+			at = m_aPl.Count() - 1;
+		}
+		m_aPl[at] = li;
+		m_aPp[at] = p;
+		m_aPn[at] = n;
+		m_aPpL[at] = ToObj(other, p, true);
+		m_aPnL[at] = ToObj(other, n, false);
+		m_aPe[at] = other;
+		m_aPt[at] = now;
+		m_aPv[at] = ok;
+	}
+
+	//! DIAGNOSTIC: what link li's spheres stand on (world planes: confirmed / guessed; the ground)
+	string LinkState(int li)
+	{
+		ARAG_FsLink l = m_Fs.m_aL[li];
+		int onW = 0;
+		int onG = 0;
+		for (int c = 0; c < l.m_aCp.Count(); c++)
+		{
+			if (c < l.m_aWOn.Count() && l.m_aWOn[c])
+				onW++;
+			if (c < l.m_aHas.Count() && l.m_aHas[c])
+				onG++;
+		}
+		int conf = 0;
+		int guess = 0;
+		for (int k = 0; k < m_aPl.Count(); k++)
+		{
+			if (m_aPl[k] != li)
+				continue;
+			if (m_aPv[k])
+				conf++;
+			else
+				guess++;
+		}
+		return string.Format("%1 of %2 spheres on objects, %3 on the ground; planes %4 confirmed, %5 guessed", onW, l.m_aCp.Count(), onG, conf, guess);
+	}
+
+	//! DIAGNOSTIC (a blow-up): every plane, one line each
+	string Dump()
+	{
+		string s = string.Format("%1 planes, %2 spheres touching, confirming rays %3 / %4 hit", m_aPl.Count(), m_iTouching, m_iRaysOk, m_iRays);
+		for (int k = 0; k < m_aPl.Count(); k++)
+		{
+			string what = "?";
+			if (m_aPe[k])
+				what = m_aPe[k].ClassName();
+			string conf = "guess";
+			if (m_aPv[k])
+				conf = "ray";
+			s += string.Format("\n    %1: %2 n %3 at %4, %5, age %6 s", m_Fs.m_aL[m_aPl[k]].m_sName, what, m_aPn[k], m_aPp[k], conf, Math.Round((Now() - m_aPt[k]) * 100) * 0.01);
+		}
+		return s;
+	}
+
+	//! once a frame, before the solver steps: each sphere takes its deepest plane within reach
 	void Update(float dt)
 	{
 		if (!m_Fs)
 			return;
 		BaseWorld w = GetGame().GetWorld();
 		vector org = m_Fs.m_vOrigin;
-		HandBack();
-		// OBJECTS: which entities are near the body at all (the engine's entity query: bounding boxes). The
-		// sphere-overlap trace (TracePosition) never reports a hit (release test w0_trace) - it gated every
-		// contact off. The sweeps below then trace only against these candidates.
-		vector pelvis = m_Fs.ComWorld(0);
-		float motion = Math.Min(m_Fs.MaxLinkSpeed() * dt, 1.0);
 		m_fClock += dt;
-		m_aNear.Clear();
-		w.QueryEntitiesBySphere(pelvis, 1.3 + motion + LIFT, AddNear, null, EQueryEntitiesFlags.ALL);
-		// + the objects touched lately (a body sliding off a box's centre kept losing it: the query uses bounds)
-		for (int si = m_aSticky.Count() - 1; si >= 0; si--)
+		float now = Now();
+		// every plane where its object is NOW (it may have moved: a car, a door)
+		for (int pk = 0; pk < m_aPl.Count(); pk++)
 		{
-			if (!m_aSticky[si] || m_fClock > m_aStickyT[si])
-			{
-				m_aSticky.Remove(si);
-				m_aStickyT.Remove(si);
+			IEntity pe = m_aPe[pk];
+			if (!pe)
 				continue;
-			}
-			if (!m_aNear.Contains(m_aSticky[si]))
-				m_aNear.Insert(m_aSticky[si]);
+			vector nw = FromObj(pe, m_aPnL[pk], false);
+			if (nw.LengthSq() < 1e-8)
+				continue;
+			m_aPp[pk] = FromObj(pe, m_aPpL[pk], true);
+			m_aPn[pk] = nw.Normalized();
 		}
-		// FULL pass now and then: every object in the world (no candidate list) - finds what the query misses
-		bool full = m_fClock >= m_fNextFull;
-		if (full)
-			m_fNextFull = m_fClock + FULL_EVERY;
-		bool any = full || !m_aNear.IsEmpty();
-		if (full)
-			m_Sw.IncludeArray = null;
-		else
-			m_Sw.IncludeArray = m_aNear;
+		for (int e = m_aPl.Count() - 1; e >= 0; e--)
+		{
+			float life = s_fGuessLife;
+			if (m_aPv[e])
+				life = s_fPlaneLife;
+			bool keep = m_aPe[e] && now - m_aPt[e] <= life && PlaneNear(e, s_fKeep);
+			if (!keep)
+			{
+				m_aPl.Remove(e);
+				m_aPp.Remove(e);
+				m_aPn.Remove(e);
+				m_aPpL.Remove(e);
+				m_aPnL.Remove(e);
+				m_aPv.Remove(e);
+				m_aPe.Remove(e);
+				m_aPt.Remove(e);
+			}
+		}
+		m_iPlanes = m_aPl.Count();
 		m_iTouching = 0;
 		for (int i = 0; i < m_Fs.m_aL.Count(); i++)
 		{
 			ARAG_FsLink l = m_Fs.m_aL[i];
-			int nc = l.m_aCp.Count();
-			bool linkHit = any && nc > 0;
-			for (int c = 0; c < nc; c++)
+			for (int c = 0; c < l.m_aCp.Count(); c++)
 			{
-				int k = m_aBase[i] + c;
-				bool on = false;
 				vector cw = org + l.m_vP + ARAG_FsRagdoll.MV(l.m_R, l.m_aCp[c]);
 				float r = l.m_aCr[c];
-				if (linkHit)
+				int best = -1;
+				float bestPen = -s_fReach;
+				for (int k = 0; k < m_aPl.Count(); k++)
 				{
-					// SWEEP from where it was last frame, backed off along the surface it touched then (or up):
-					// resting, sliding and hitting all come back as the first surface met, with its real normal
-					vector back = vector.Up;
-					if (l.m_aWOn[c])
-						back = l.m_aWn[c];
-					vector prev = cw;
-					if (m_aPrevOk[k])
-						prev = m_aPrev[k];
-					vector a = prev + back * LIFT;
-					// LOOK AHEAD: to where the sphere will be by the next frame, and a little into the surface -
-					// a fast fall at a low frame rate went deep into a floor before its contact existed
-					vector vsp = ARAG_FsRagdoll.MV(l.m_R, l.m_vVl + ARAG_FsRagdoll.Cr(l.m_vVw, l.m_aCp[c]));
-					vector ahead = vsp * Math.Min(dt, 0.1);
-					if (ahead.Length() > 0.5)
-						ahead = ahead.Normalized() * 0.5;
-					vector bEnd = cw + ahead - back * AHEAD;
-					float rs = r;
-					float f;
-					vector n;
-					IEntity e;
-					if (Sweep(a, bEnd, rs, f, n, e))
+					if (m_aPl[k] != i || !OnPlane(k, cw))
+						continue;
+					float pen = r - vector.Dot(m_aPn[k], cw - m_aPp[k]);
+					if (pen > bestPen)
 					{
-						if (f <= 0.001)
-						{
-							// started inside something: keep last frame's plane (it is still the best we know)
-							on = l.m_aWOn[c];
-							if (on)
-								e = m_aEnt[k];
-						}
-						else
-						{
-							vector hc = a + (bEnd - a) * f;
-							vector qw = hc - n * rs;		// the surface point
-							l.m_aWq[c] = qw - org;
-							l.m_aWn[c] = n;
-							vector vs = vector.Zero;
-							Physics ph = e.GetPhysics();
-							if (ph && ph.IsDynamic())
-								vs = ph.GetVelocityAt(qw);
-							if (!Sane(vs, 1e4))
-								vs = vector.Zero;
-							if (vs.Length() > s_fMaxSurfaceSpeed)
-								vs = vs.Normalized() * s_fMaxSurfaceSpeed;
-							l.m_aWv[c] = vs;
-							m_aEnt[k] = e;
-							on = true;
-							Stick(e);
-						}
+						bestPen = pen;
+						best = k;
 					}
 				}
-				if (!on && l.m_aWOn[c] && m_aEnt[k])
-				{
-					// HYSTERESIS: no hit this frame, but still within KEEP of last frame's surface - keep it
-					// (contacts flicking on and off every frame made bodies bounce)
-					vector q0 = org + l.m_aWq[c];
-					if (r - vector.Dot(l.m_aWn[c], cw - q0) > -KEEP)
-						on = true;
-				}
-				m_aPrev[k] = cw;
-				m_aPrevOk[k] = true;
+				bool on = best >= 0;
 				if (on)
-					m_iTouching++;
-				if (!on)
 				{
-					l.m_aWHas[c] = false;
-					m_aEnt[k] = null;
+					l.m_aWq[c] = m_aPp[best] - org;
+					l.m_aWn[c] = m_aPn[best];
+					vector vs = vector.Zero;
+					Physics ph = m_aPe[best].GetPhysics();
+					if (ph && ph.IsDynamic())
+						vs = ph.GetVelocityAt(m_aPp[best]);
+					if (!Sane(vs, 1e4))
+						vs = vector.Zero;
+					if (vs.Length() > s_fMaxSurfaceSpeed)
+						vs = vs.Normalized() * s_fMaxSurfaceSpeed;
+					l.m_aWv[c] = vs;
+					m_iTouching++;
 				}
+				else
+					l.m_aWHas[c] = false;
 				l.m_aWOn[c] = on;
+				l.m_aWJ[c] = vector.Zero;	// the engine pushes objects through the proxies; nothing to hand back
 			}
 		}
 		// FLOOR (an entity under the pelvis, above the terrain): what the net measures his height from
+		vector pelvis = m_Fs.ComWorld(0);
 		m_Ray.Start = pelvis;
 		m_Ray.End = pelvis - Vector(0, 2.5, 0);
 		m_Ray.Flags = TraceFlags.ENTS;
@@ -295,23 +391,69 @@ class ARAG_FsWorld
 			DrawContacts();
 	}
 
-	//! DEBUG (director "Debug draw"): every sphere touching an object - a red line along the surface normal from
-	//! the surface point, a red dot where the sphere is; the floor under the pelvis in cyan
+	//! world -> the object's own frame (its WORLD matrix: parts of buildings are child entities); point or direction
+	protected static vector ToObj(IEntity e, vector v, bool point)
+	{
+		vector m[4];
+		e.GetWorldTransform(m);
+		if (point)
+			v = v - m[3];
+		return Vector(vector.Dot(m[0], v) / Math.Max(m[0].LengthSq(), 1e-9), vector.Dot(m[1], v) / Math.Max(m[1].LengthSq(), 1e-9), vector.Dot(m[2], v) / Math.Max(m[2].LengthSq(), 1e-9));
+	}
+
+	//! the object's own frame -> world
+	protected static vector FromObj(IEntity e, vector v, bool point)
+	{
+		vector m[4];
+		e.GetWorldTransform(m);
+		vector w = m[0] * v[0] + m[1] * v[1] + m[2] * v[2];
+		if (point)
+			w = w + m[3];
+		return w;
+	}
+
+	//! a sphere centre (world) over plane k: no further sideways from its reported point than s_fSlide
+	protected bool OnPlane(int k, vector cw)
+	{
+		vector d = cw - m_aPp[k];
+		vector lat = d - m_aPn[k] * vector.Dot(d, m_aPn[k]);
+		return lat.Length() <= s_fSlide;
+	}
+
+	//! some sphere of plane k's link is within gap of it (and over it)
+	protected bool PlaneNear(int k, float gap)
+	{
+		ARAG_FsLink l = m_Fs.m_aL[m_aPl[k]];
+		vector org = m_Fs.m_vOrigin;
+		for (int c = 0; c < l.m_aCp.Count(); c++)
+		{
+			vector cw = org + l.m_vP + ARAG_FsRagdoll.MV(l.m_R, l.m_aCp[c]);
+			if (!OnPlane(k, cw))
+				continue;
+			if (vector.Dot(m_aPn[k], cw - m_aPp[k]) - l.m_aCr[c] < gap)
+				return true;
+		}
+		return false;
+	}
+
+	//! DEBUG (director "Debug draw"): every contact plane (a red line along its normal from its point), each sphere
+	//! using one (red wire sphere); the floor under the pelvis in cyan
 	protected void DrawContacts()
 	{
 		vector org = m_Fs.m_vOrigin;
+		for (int k = 0; k < m_aPl.Count(); k++)
+		{
+			vector pts[2];
+			pts[0] = m_aPp[k];
+			pts[1] = m_aPp[k] + m_aPn[k] * 0.25;
+			Shape.CreateLines(0xffff2020, ShapeFlags.ONCE | ShapeFlags.NOZBUFFER, pts, 2);
+		}
 		foreach (ARAG_FsLink l : m_Fs.m_aL)
 		{
 			for (int c = 0; c < l.m_aWOn.Count(); c++)
 			{
-				if (!l.m_aWOn[c])
-					continue;
-				vector q = org + l.m_aWq[c];
-				vector pts[2];
-				pts[0] = q;
-				pts[1] = q + l.m_aWn[c] * 0.25;
-				Shape.CreateLines(0xffff2020, ShapeFlags.ONCE | ShapeFlags.NOZBUFFER, pts, 2);
-				Shape.CreateSphere(0xffff2020, ShapeFlags.ONCE | ShapeFlags.NOZBUFFER | ShapeFlags.WIREFRAME, org + l.m_vP + ARAG_FsRagdoll.MV(l.m_R, l.m_aCp[c]), l.m_aCr[c]);
+				if (l.m_aWOn[c])
+					Shape.CreateSphere(0xffff2020, ShapeFlags.ONCE | ShapeFlags.NOZBUFFER | ShapeFlags.WIREFRAME, org + l.m_vP + ARAG_FsRagdoll.MV(l.m_R, l.m_aCp[c]), l.m_aCr[c]);
 			}
 		}
 		if (m_Fs.m_bSupport)
@@ -324,59 +466,17 @@ class ARAG_FsWorld
 		}
 	}
 
-	//! the impulses our contacts put into movable objects last frame (a body shoved by a car pushes back)
-	protected void HandBack()
-	{
-		vector org = m_Fs.m_vOrigin;
-		array<IEntity> ents = {};
-		array<vector> js = {};
-		array<vector> ps = {};
-		for (int i = 0; i < m_Fs.m_aL.Count(); i++)
-		{
-			ARAG_FsLink l = m_Fs.m_aL[i];
-			for (int c = 0; c < l.m_aWJ.Count(); c++)
-			{
-				vector J = l.m_aWJ[c];
-				l.m_aWJ[c] = vector.Zero;
-				if (J.LengthSq() == 0 || !Sane(J, 1e5))
-					continue;
-				IEntity e = m_aEnt[m_aBase[i] + c];
-				if (!e)
-					continue;
-				vector pw = org + l.m_vP + ARAG_FsRagdoll.MV(l.m_R, l.m_aCp[c]);
-				if (!Sane(pw, 1e6))
-					continue;
-				int k = ents.Find(e);
-				if (k < 0)
-				{
-					ents.Insert(e);
-					js.Insert(J);
-					ps.Insert(pw);
-				}
-				else
-					js[k] = js[k] + J;
-			}
-		}
-		for (int q = 0; q < ents.Count(); q++)
-		{
-			Physics ph = ents[q].GetPhysics();
-			if (!ph || !ph.IsDynamic())
-				continue;
-			vector Jq = js[q];
-			if (Jq.Length() > s_fMaxHandBack)
-				Jq = Jq.Normalized() * s_fMaxHandBack;
-			ph.ApplyImpulseAt(ps[q], Jq);
-		}
-	}
-
-	//! the solver failed: never hand anything back again
+	//! the solver failed: no contacts from here on
 	void Stop()
 	{
-		foreach (ARAG_FsLink l : m_Fs.m_aL)
-		{
-			for (int c = 0; c < l.m_aWJ.Count(); c++)
-				l.m_aWJ[c] = vector.Zero;
-		}
+		m_aPl.Clear();
+		m_aPp.Clear();
+		m_aPn.Clear();
+		m_aPpL.Clear();
+		m_aPnL.Clear();
+		m_aPv.Clear();
+		m_aPe.Clear();
+		m_aPt.Clear();
 		m_Fs = null;
 	}
 
@@ -415,30 +515,11 @@ class ARAG_FsWorld
 		}
 	}
 
-	protected void Stick(IEntity e)
-	{
-		if (!e)
-			return;
-		int i = m_aSticky.Find(e);
-		if (i >= 0)
-			m_aStickyT[i] = m_fClock + STICKY_T;
-		else
-		{
-			m_aSticky.Insert(e);
-			m_aStickyT.Insert(m_fClock + STICKY_T);
-		}
-	}
-
-	//! entity query callback: a candidate object (not us, not characters, has physics)
+	//! entity query callback (the sleep check)
 	bool AddNear(IEntity e)
 	{
-		if (!e || !e.GetPhysics())
-			return true;
-		if (GenericTerrainEntity.Cast(e))
-			return true;	// the terrain: the solver's own ground contact
-		if (!Filter(e))
-			return true;
-		m_aNear.Insert(e);
+		if (e && e.GetPhysics() && Wanted(e))
+			m_aNear.Insert(e);
 		return true;
 	}
 

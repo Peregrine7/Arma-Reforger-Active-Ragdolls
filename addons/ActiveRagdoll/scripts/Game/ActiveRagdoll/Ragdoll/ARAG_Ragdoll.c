@@ -60,6 +60,8 @@ class ARAG_RagBody
 	string m_sPendMsg;
 	int m_iChatter;			//!< reversed jump pairs since the last report
 	bool m_bPrevValid;
+	vector m_vTgt[4];		//!< our solver's pose for this body (the skin's source; the PROXY is driven to it)
+	bool m_bTgt;
 	// contacts (EOnContact): what this body last touched and on which step
 	int m_iContactStep = -100;
 	int m_iContactKind;		//!< 1 our own body (self-collision), 2 ground / static, 3 another dynamic object
@@ -1020,6 +1022,8 @@ class ARAG_RagdollEntity : GenericEntity
 		if (m_bAsleep || !m_Fs)
 			return;
 		m_bAsleep = true;
+		if (m_bProxies)
+			SetProxies(false);
 		ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] asleep (%2)", m_sTag, ARAG_NetBudget.Summary()), LogLevel.NORMAL);
 	}
 
@@ -1029,6 +1033,8 @@ class ARAG_RagdollEntity : GenericEntity
 			return;
 		m_bAsleep = false;
 		m_fStillT = 0;
+		if (m_FsWorld && !m_bFsFailed)
+			SetProxies(true);
 	}
 
 	protected static string PendingLabel(bool waitForGame, bool dead)
@@ -2091,6 +2097,12 @@ class ARAG_RagdollEntity : GenericEntity
 	{
 		if (body < 0 || body >= m_aBodies.Count())
 			return;
+		// OUR SOLVER: the engine's contacts on the proxies are the world contacts (ARAG_FsWorld)
+		if (m_FsWorld && m_bProxies && body < m_aFsLink.Count() && m_aFsLink[body] >= 0)
+		{
+			m_FsWorld.OnContact(m_aFsLink[body], m_aBodies[body].m_Ent, other, contact);
+			return;
+		}
 		ARAG_RagBody b = m_aBodies[body];
 		int kind = 2;
 		string with = "ground/static";
@@ -7072,9 +7084,9 @@ class ARAG_RagdollEntity : GenericEntity
 			if (b.m_Ent)
 				own.Insert(b.m_Ent);
 		}
-		// our Bullet bodies stop colliding: a kinematic body would stop a car like a wall; the world reaches the
-		// solver through ARAG_FsWorld instead (bullets hit the character's own hit zones, which follow the skin)
-		SetBodiesCollide(false);
+		// our bodies become PROXIES: dynamic, no gravity, driven to our pose; the engine collides them with the world
+		// and reports the contacts (ARAG_FsWorld). Bullets still hit the character's own hit zones (the skin)
+		SetProxies(true);
 		m_FsWorld = new ARAG_FsWorld();
 		m_FsWorld.Init(m_Fs, m_SkinSoldier, own);
 		ARAG_NetBudget.Register(this);
@@ -7102,6 +7114,7 @@ class ARAG_RagdollEntity : GenericEntity
 			if (m_bAsleep)
 				return;
 		}
+		m_fPoseDt = Math.Max(dt, 0.001);
 		if (m_FsWorld)
 			m_FsWorld.Update(dt);
 		CheckFall();
@@ -7137,6 +7150,17 @@ class ARAG_RagdollEntity : GenericEntity
 		}
 		if (!FsPoseBodies())
 			return;
+		JitterCheck(dt);
+		// BLOW-UP DETECTOR: a body part suddenly very fast with no hit / blast to explain it - log what it touched
+		float vmx = m_Fs.MaxLinkSpeed();
+		if (vmx > BLOWUP_SPEED && m_fFsT - m_fBlowupLogT > 2 && !ARAG_Hits.LastHit(m_SkinSoldier, 1.0))
+		{
+			m_fBlowupLogT = m_fFsT;
+			string wd = "no world";
+			if (m_FsWorld)
+				wd = m_FsWorld.Dump();
+			ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] BLOW-UP: a body part at %2 m/s (t %3 s, clamps %4) - %5", m_sTag, Math.Round(vmx * 10) * 0.1, m_fFsT, m_Fs.m_iClamped, wd), LogLevel.WARNING);
+		}
 		if (!m_aDeferredHits.IsEmpty())
 		{
 			foreach (ARAG_Hit dh : m_aDeferredHits)
@@ -7168,6 +7192,95 @@ class ARAG_RagdollEntity : GenericEntity
 	}
 
 	//! the bodies and the skin follow the solver's link frames (also PLAYBACK: links set from a recording)
+	bool m_bProxies;			//!< our bodies are engine PROXIES for world contacts (dynamic, driven to our pose)
+	protected float m_fPoseDt = 1.0 / 60.0;
+	static const float PROXY_SNAP = 0.5;	//!< m: a proxy this far from its target (stuck, shoved) is put back
+	static const float BLOWUP_SPEED = 12;	//!< m/s: a body part this fast with no hit to explain it = a blow-up (logged)
+	protected float m_fBlowupLogT = -10;
+	// JITTER DETECTOR: per link, its velocity last frame and how often it reversed in the current second
+	static const int JITTER_FLIPS = 5;		//!< reversals in a second (above JITTER_SPEED) = jitter
+	static const float JITTER_SPEED = 0.05;
+	protected ref array<vector> m_aJitV = {};
+	protected ref array<int> m_aJitN = {};
+	protected float m_fJitWin;
+	protected float m_fJitLogT = -10;
+
+	//! once a frame: a link that keeps reversing (a body that should be resting) - log the worst one and what it
+	//! stands on, at most every 3 s
+	protected void JitterCheck(float dt)
+	{
+		int n = m_Fs.m_aL.Count();
+		while (m_aJitV.Count() < n)
+		{
+			m_aJitV.Insert(vector.Zero);
+			m_aJitN.Insert(0);
+		}
+		for (int i = 0; i < n; i++)
+		{
+			ARAG_FsLink l = m_Fs.m_aL[i];
+			vector v = ARAG_FsRagdoll.MV(l.m_R, l.m_vVl + ARAG_FsRagdoll.Cr(l.m_vVw, l.m_vCom));
+			vector pv = m_aJitV[i];
+			if (v.Length() > JITTER_SPEED && pv.Length() > JITTER_SPEED && vector.Dot(v, pv) < 0)
+				m_aJitN[i] = m_aJitN[i] + 1;
+			m_aJitV[i] = v;
+		}
+		m_fJitWin += dt;
+		if (m_fJitWin < 1.0)
+			return;
+		int worst = -1;
+		int wn = 0;
+		for (int k = 0; k < n; k++)
+		{
+			if (m_aJitN[k] > wn)
+			{
+				wn = m_aJitN[k];
+				worst = k;
+			}
+		}
+		if (worst >= 0 && wn >= JITTER_FLIPS && m_fFsT > 2 && m_fFsT - m_fJitLogT > 3)
+		{
+			m_fJitLogT = m_fFsT;
+			string what = "no world";
+			string dump = "";
+			if (m_FsWorld)
+			{
+				what = m_FsWorld.LinkState(worst);
+				dump = m_FsWorld.Dump();
+			}
+			ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] JITTER: %2 reversed %3 times in 1 s (speed %4 m/s, driver %5) - %6 | %7", m_sTag, m_Fs.m_aL[worst].m_sName, wn, Math.Round(m_aJitV[worst].Length() * 100) * 0.01, StateLine(), what, dump), LogLevel.WARNING);
+		}
+		m_fJitWin = 0;
+		for (int z = 0; z < n; z++)
+			m_aJitN[z] = 0;
+	}
+
+	//! PROXIES on: each body dynamic, no gravity, no damping, always awake, colliding with the world - the engine
+	//! reports their contacts. Off: out of the simulation (asleep, failed, handed back)
+	void SetProxies(bool on)
+	{
+		m_bProxies = on;
+		foreach (ARAG_RagBody b : m_aBodies)
+		{
+			if (!b.m_Ent)
+				continue;
+			Physics ph = b.m_Ent.GetPhysics();
+			if (!ph)
+				continue;
+			ph.SetVelocity(vector.Zero);
+			ph.SetAngularVelocity(vector.Zero);
+			if (on)
+			{
+				ph.SetInteractionLayer(m_iLayerMask);
+				ph.ChangeSimulationState(SimulationState.SIMULATION);
+				ph.EnableGravity(false);
+				ph.SetDamping(0, 0);
+				ph.SetActive(ActiveState.ALWAYS_ACTIVE);
+			}
+			else
+				ph.ChangeSimulationState(SimulationState.COLLISION);
+		}
+	}
+
 	bool FsPoseBodies()
 	{
 		for (int i = 0; i < m_aBodies.Count(); i++)
@@ -7194,10 +7307,31 @@ class ARAG_RagdollEntity : GenericEntity
 					m_FsWorld.Stop();	// nothing from a broken step may reach the world (it launched a car)
 				}
 				m_FsWorld = null;
+				SetProxies(false);
 				ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] FEATHERSTONE: body %2 pose not finite - solver stopped (t %3 s, spheres touching objects %4, speed clamps %5, last hit %6)", m_sTag, m_aBodies[i].m_sName, m_fFsT, touching, m_Fs.m_iClamped, m_sLastHit), LogLevel.ERROR);
 				return false;
 			}
-			m_aBodies[i].m_Ent.SetWorldTransform(mat);
+			ARAG_RagBody pb = m_aBodies[i];
+			for (int r = 0; r < 4; r++)
+				pb.m_vTgt[r] = mat[r];
+			pb.m_bTgt = true;
+			Physics pph = pb.m_Ent.GetPhysics();
+			if (m_bProxies && pph && pph.IsDynamic())
+			{
+				// the PROXY follows by velocity (it collides on the way); stuck or shoved far off: put back
+				vector cur[4];
+				pb.m_Ent.GetWorldTransform(cur);
+				if (vector.Distance(cur[3], mat[3]) > PROXY_SNAP)
+				{
+					pb.m_Ent.SetWorldTransform(mat);
+					pph.SetVelocity(vector.Zero);
+					pph.SetAngularVelocity(vector.Zero);
+				}
+				else
+					pph.SetTargetMatrix(mat, m_fPoseDt);
+			}
+			else
+				pb.m_Ent.SetWorldTransform(mat);
 		}
 		if (!m_aSkins.IsEmpty())
 			UpdateSkin();
@@ -7235,7 +7369,13 @@ class ARAG_RagdollEntity : GenericEntity
 				if (bi >= 0 && m_aBodies[bi].m_Ent)
 				{
 					vector bodyMat[4];
-					m_aBodies[bi].m_Ent.GetWorldTransform(bodyMat);
+					if (m_bProxies && m_aBodies[bi].m_bTgt)
+					{
+						for (int tr = 0; tr < 4; tr++)
+							bodyMat[tr] = m_aBodies[bi].m_vTgt[tr];
+					}
+					else
+						m_aBodies[bi].m_Ent.GetWorldTransform(bodyMat);
 					vector off[4];
 					for (int r = 0; r < 4; r++)
 						off[r] = m_aSkinOffset[k * 4 + r];

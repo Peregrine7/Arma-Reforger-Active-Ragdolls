@@ -4,6 +4,7 @@ ARAG_TestDirectorEntity ARAG_Director {
  m_fDistance 0
  m_fStartDelay 1
  m_bRagReplace 1
- m_iRagReplaceMode "FATE DESIGN (how soldiers go down: rules, fates, designed poses + reaches; play them out, save to the game)"
+ m_iRagReplaceMode "RELEASE TEST (menu: every test, its settings, run one / a suite / all; then: python release_test.py --eval latest)"
+ m_bDebugDraw 1
  m_bLabels 0
 }

@@ -15,6 +15,7 @@ Frames: world y up, x right, z forward. Every link frame is world-aligned in the
 import numpy as np
 
 G = 9.81
+DEPEN_SPEED = 1.5      # m/s: a sphere starting inside the ground is pushed out no faster (game: s_fDepenSpeed)
 
 
 def skew(v):
@@ -324,6 +325,8 @@ class Sim:
                 if d <= 0:
                     self.anchor.pop(key, None)
                     continue
+                # DEPENETRATION cap (as the game: ARAG_FsRagdoll.DepenCap): pushed out no faster than DEPEN_SPEED
+                d = min(d, dt(DEPEN_SPEED * (h + self.c_n / self.k_n)))
                 w = v[i][:3]
                 vl = v[i][3:] + np.cross(w, rc)              # point velocity, link coords
                 vw = R[i] @ vl

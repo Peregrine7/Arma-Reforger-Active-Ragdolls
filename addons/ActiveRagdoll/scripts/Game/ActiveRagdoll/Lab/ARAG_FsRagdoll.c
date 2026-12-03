@@ -132,7 +132,17 @@ class ARAG_FsRagdoll
 	float m_fSkin = 0.003;	//!< our contact surface this far above the real ground
 	bool m_bWorld;			//!< world-object contacts on (ARAG_FsWorld fills them)
 	static float WORLD_K = 0.5;		//!< world-object contact stiffness, x the ground's
-	static float WORLD_C = 1.5;		//!< ...and damping, x the ground's
+	static float WORLD_C = 1.5;		//!< ...and damping, x the ground's (well damped: planes come from the engine a step late)
+	//! DEPENETRATION: a sphere that starts inside something (half through a floor, a car on top of him) is pushed
+	//! out no faster than this. The contact's spring term is capped at the depth whose push balances its damping at
+	//! this speed: d <= v (h + c / k) - the same law as before for shallow contacts, a steady push-out for deep ones
+	static float s_fDepenSpeed = 1.5;	//!< m/s
+
+	//! the deepest penetration a contact spring (k, c) may act on at step h
+	static float DepenCap(float k, float c, float h)
+	{
+		return s_fDepenSpeed * (h + c / k);
+	}
 	bool m_bSupport;		//!< a floor that is an ENTITY (building, bridge) under him: the net's height / slope use it
 	float m_fSupportY;		//!< its height (local y)
 	vector m_vSupportN = "0 1 0";
@@ -1342,6 +1352,7 @@ class ARAG_FsRagdoll
 					l.m_aHas[ci] = false;
 					continue;
 				}
+				d = Math.Min(d, DepenCap(m_fKn, m_fCn, h));
 				l.m_aNrm[ci] = gn;
 				vector vl = l.m_vVl + Cr(l.m_vVw, rc);
 				vector vw = MV(l.m_R, vl);
@@ -1413,7 +1424,7 @@ class ARAG_FsRagdoll
 						l.m_aWHas[wi] = false;
 						continue;
 					}
-					dw = Math.Min(dw, 0.05);	// never a violent pop out of a deep start
+					dw = Math.Min(dw, DepenCap(WORLD_K * m_fKn, WORLD_C * m_fCn, h));
 					vector vrel = MV(l.m_R, l.m_vVl + Cr(l.m_vVw, rcw)) - wv;
 					if (!l.m_aWHas[wi])
 					{
