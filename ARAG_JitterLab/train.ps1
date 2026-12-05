@@ -17,7 +17,7 @@ if ($spec -ne "") {
 } else {
     $flags += @("--slope", "0.14")
 }
-$all = @(Get-ChildItem -Directory | Where-Object { ($_.Name -like "amp*" -or $_.Name -like "track_*") -and (Test-Path (Join-Path $_.FullName "latest.pt")) } | ForEach-Object { $_.Name })
+$all = @(Get-ChildItem -Directory | Where-Object { ($_.Name -like "amp*" -or $_.Name -like "track_*" -or $_.Name -like "Teacher_*" -or $_.Name -like "Student_*") -and (Test-Path (Join-Path $_.FullName "latest.pt")) } | ForEach-Object { $_.Name })
 $targets = @($dir)
 if ($spec -eq "" -and ($cmd -eq "pause" -or $cmd -eq "resume" -or $cmd -eq "stop")) { $targets = $all }
 switch ($cmd) {

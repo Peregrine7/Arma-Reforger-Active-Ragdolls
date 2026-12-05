@@ -18,7 +18,7 @@ Tests (each a batch of variants on the GPU solver):
   friction       walking, the ground's friction dropping to 0.05..1.0 for 4 s, then back
 
   python command_tests.py student_walk_unarmed/latest.pt [--only circle,friction] [--no-gifs]
-Outputs: <vault>/Neural Net/Runs/Command tests - <run>.md, media in <vault>/media/command_tests/
+Outputs: <vault>/Neural Net/Runs/StudentTest_<n>_<Set>_<it>.md (run_names.py), media in <vault>/media/command_tests/
 """
 import os
 os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
@@ -83,7 +83,7 @@ def profile(t, knots, ease=EASE):
 
 def blank(nv, dur):
     Td = secs(dur)
-    return dict(v=np.zeros((nv, Td, 3)), w=np.zeros((nv, Td)), mu=np.ones((nv, Td)), slope=np.zeros((nv, 2)),
+    return dict(v=np.zeros((nv, Td, 3)), w=np.zeros((nv, Td)), stance=np.zeros((nv, Td)), mu=np.ones((nv, Td)), slope=np.zeros((nv, 2)),
                 push=np.zeros((nv, Td, 3)), t=np.arange(Td) * DT)
 
 
@@ -237,8 +237,29 @@ def t_friction(V):
     return [f'μ 1.0 → {m:g} ({LOW_MU[0]:g}–{LOW_MU[1]:g} s) → 1.0' for m in FRICTION], sc
 
 
+def t_crouch(V):
+    """the stance command (1 crouched, 0 standing), eased over 2 s like every command; crouch speeds = the crouch clips'"""
+    var = [('stand → crouch → stand', None), ('crouch-walk fwd', 'c_fwd'), ('crouch-walk back', 'c_back'),
+           ('crouch-walk left', 'c_left'), ('crouch-walk right', 'c_right'), ('walk fwd, crouch, stand up', 'fwd'),
+           ('crouch-walk fwd at walking speed', 'fwd')]
+    sc = blank(len(var), 18.0)
+    t = sc['t']
+    for i, (lab, d) in enumerate(var):
+        if d is None:                                   # in place: down at 1.5 s, up at 8 s
+            sc['stance'][i] = profile(t, [(0, 0.0), (1.5, 1.0), (8.0, 0.0)])
+        elif i == 5:                                    # walking: crouch at 5 s while walking, stand at 10 s, stop at 14 s
+            sc['v'][i] = profile(t, [(0, ZERO), (1.0, v3(V[d])), (14.0, ZERO)])
+            sc['stance'][i] = profile(t, [(0, 0.0), (5.0, 1.0), (10.0, 0.0)])
+        else:                                           # crouch at 1 s, walk 4-10 s, stop, stand at 13 s
+            sc['stance'][i] = profile(t, [(0, 0.0), (1.0, 1.0), (13.0, 0.0)])
+            sc['v'][i] = profile(t, [(0, ZERO), (4.0, v3(V[d])), (10.0, ZERO)])
+    return [lab for lab, _ in var], sc
+
+
 TESTS = dict(start_stop=t_start_stop, circle=t_circle, circle_fixed=t_circle_fixed, speed_ramp=t_speed_ramp,
-             turn_spot=t_turn_spot, reversal=t_reversal, push=t_push, slope=t_slope, noise=t_noise, friction=t_friction)
+             turn_spot=t_turn_spot, reversal=t_reversal, push=t_push, slope=t_slope, noise=t_noise, friction=t_friction,
+             crouch=t_crouch)
+STANCE_LAG = 2.5    # s: after the stance command rises, the fall line stays at the crouch height this long (he gets up slower)
 
 
 # -- running ---------------------------------------------------------------------------------------------
@@ -249,6 +270,14 @@ class Runner:
         self.env = S.make_env(ref, links, skin, NENV, np.ones(len(ref.names)), (1.0, 1.0), 0)
         self.par = np.array([l.parent for l in links])
         self.nonfoot = self.env.nonfoot
+        # crouch height drop (pelvis, head; the crouch_idle clip vs the idle clip's first frame): the fall line follows it
+        self.dh = self.dhh = 0.0
+        if 'crouch_idle__unarmed' in ref.names:
+            ci = ref.names.index('crouch_idle__unarmed')
+            o0, L = int(ref.off[ci]), int(ref.len[ci])
+            Pi, Pc = ref.P[int(ref.off[self.idle])], ref.P[o0:o0 + L].mean(0)
+            self.dh = float(Pc[0, 1] - Pi[0, 1])
+            self.dhh = float(Pc[ref.head, 1] - Pi[ref.head, 1])
 
     def run(self, sc):
         """all variants, NENV at a time"""
@@ -272,6 +301,10 @@ class Runner:
         ix = np.minimum(np.arange(NENV), nv - 1)
         tt = lambda x: torch.tensor(np.asarray(x)[ix], dtype=torch.float32, device=DEV)
         v, w, mu, push = tt(sc['v']), tt(sc['w']), tt(sc['mu']), tt(sc['push'])
+        stn = np.asarray(sc['stance']) if 'stance' in sc else np.zeros((nv, Td))
+        lag = secs(STANCE_LAG)       # the fall line: the most crouched stance command over the last STANCE_LAG s
+        stl = np.stack([stn[:, max(0, k - lag):k + 1].max(1) for k in range(Td)], 1)
+        st, stl = tt(stn), tt(stl)
         allidx = torch.arange(NENV, device=DEV)
         env.start_f = torch.zeros(NENV, dtype=torch.long, device=DEV)
         env.reset(allidx, cid=torch.full((NENV,), self.idle, dtype=torch.long, device=DEV))
@@ -306,14 +339,14 @@ class Runner:
         charp = env.cmass(C)[:, [0, 2]].clone()
         alive = torch.ones(NENV, dtype=torch.bool, device=DEV)
         tfall = torch.full((NENV,), float('nan'), device=DEV)
-        rec = {k: [] for k in ('P', 'com', 'yaw', 'vg', 'wy', 'charp', 'gyaw', 'alive')}
+        rec = {k: [] for k in ('P', 'com', 'yaw', 'vg', 'wy', 'charp', 'gyaw', 'alive', 'ph')}
         chest = ref.chest
         with torch.no_grad():
             for k in range(Td):
                 gs.mu[:] = mu[:, k]
                 gs.ext.zero_()
                 gs.ext[:, chest] = push[:, k]
-                env.cmd = dict(gyaw=gyaw, v=v[:, k], w=w[:, k])
+                env.cmd = dict(gyaw=gyaw, v=v[:, k], w=w[:, k], stance=st[:, k])
                 o = env.obs()
                 a = self.st.pi(self.st.norm(o))
                 env.step(a)
@@ -322,7 +355,8 @@ class Runner:
                 gyaw = gyaw + w[:, k] * DT
                 R, P, C = env.frames()
                 ok = torch.isfinite(P).all(-1).all(-1)
-                fell = ((P[:, 0, 1] - gnd(P[:, 0]) < h0 - T.FALL_PELVIS) | (P[:, ref.head, 1] - gnd(P[:, ref.head]) < hh0 - T.FALL_HEAD)
+                fell = ((P[:, 0, 1] - gnd(P[:, 0]) < h0 + stl[:, k] * self.dh - T.FALL_PELVIS)
+                        | (P[:, ref.head, 1] - gnd(P[:, ref.head]) < hh0 + stl[:, k] * self.dhh - T.FALL_HEAD)
                         | (gs.fn[:, self.nonfoot] > T.CONTACT_N).any(1) | ~ok)
                 tfall = torch.where(alive & fell, torch.full_like(tfall, (k + 1) * DT), tfall)
                 alive &= ~fell
@@ -334,6 +368,7 @@ class Runner:
                 rec['charp'].append(charp.cpu().numpy())
                 rec['gyaw'].append(gyaw.cpu().numpy())
                 rec['alive'].append(alive.cpu().numpy())
+                rec['ph'].append((P[:, 0, 1] - gnd(P[:, 0])).cpu().numpy())
         gs.ext.zero_()
         gs.slope.zero_()
         env.cmd = None
@@ -343,6 +378,8 @@ class Runner:
         out['tfall'] = tfall.cpu().numpy()[:nv]
         out['slope'] = slope.cpu().numpy()[:nv]
         out['cmd_v'], out['cmd_w'], out['mu'], out['t'] = sc['v'], sc['w'], sc['mu'], sc['t'] + DT
+        out['cmd_st'] = stn
+        out['ph_cmd'] = h0.cpu().numpy()[:nv, None] + stn * self.dh       # the pelvis height the stance command asks for
         out['push_w'] = push.cpu().numpy()[:nv]
         return out
 
@@ -711,6 +748,7 @@ INTRO = {
     'push': f'A 0.2 s shove on the chest at t = {PUSH_T} s (impulse = force × 0.2 s), standing or walking forward.',
     'slope': 'Walking at the clip\'s speed up, down and across a slope, or standing on it. He learnt on flat ground only.',
     'noise': 'Walking forward with smooth random noise (0.5 s correlation) on the velocity and turn commands, 3 seeds per level.',
+    'crouch': 'The stance command (1 crouched, 0 standing), eased over 2 s: crouching and standing in place, crouch-walking each way (crouch at 1 s, walk 4–10 s, stand at 13 s), crouching and standing up while walking forward, and crouch-walking at walking speed (a speed no crouch clip has). The fall line drops with the stance and stays down 2.5 s after he is told to stand. Upper graph: pelvis height vs the height the command asks for (crouch_idle clip).',
     'friction': 'Walking forward; the ground\'s friction drops from 1.0 to the level for 3–7 s, then back to 1.0. He learnt at 0.6–1.0.'.replace('3–7 s', f'{LOW_MU[0]:g}–{LOW_MU[1]:g} s'),
 }
 
@@ -723,8 +761,11 @@ def main():
     ap.add_argument('--procs', type=int, default=4)
     a = ap.parse_args()
     st, meta = S.load_student(a.ckpt)
-    run = os.path.basename(os.path.dirname(os.path.abspath(a.ckpt)))
+    student = os.path.basename(os.path.dirname(os.path.abspath(a.ckpt)))
     ck = torch.load(a.ckpt, map_location='cpu', weights_only=False)
+    import run_names as RN
+    run = RN.test_name(student, ck['it'])          # StudentTest_<n>_<Set>_<it>: page + media names
+    print(f'page {run}', flush=True)
     links, skin = fs.load_model(fj.REF)
     ref = T.Reference(meta['clips'], links)
     # the clips' walking velocities (character frame, x right / z forward), cruising part
@@ -733,13 +774,21 @@ def main():
         ci = ref.names.index(f'{n}__unarmed')
         o0, L = int(ref.off[ci]), int(ref.len[ci])
         V[d] = ref.Gvg[o0:o0 + L][:, [0, 2]].mean(0).cpu().numpy()
+    for d, n in (('c_fwd', 'crouch_fwd'), ('c_back', 'crouch_back'), ('c_left', 'crouch_left'), ('c_right', 'crouch_right')):
+        if f'{n}__unarmed' in ref.names:
+            ci = ref.names.index(f'{n}__unarmed')
+            o0, L = int(ref.off[ci]), int(ref.len[ci])
+            V[d] = ref.Gvg[o0:o0 + L][:, [0, 2]].mean(0).cpu().numpy()
     print('walking velocities (right, fwd):', {k: np.round(v, 2).tolist() for k, v in V.items()})
     runner = Runner(st, ref, links, skin)
     tests = a.only.split(',') if a.only else list(TESTS)
+    if 'crouch' in tests and not (S.STANCE_IN and 'c_fwd' in V):
+        print('crouch: skipped (this net has no stance input or its set no crouch clips)')
+        tests.remove('crouch')
     os.makedirs(MEDIA, exist_ok=True)
-    page = ['---', 'cssclasses:', '  - full-width', '---', f'Date: {time.strftime("%Y-%m-%d")}', f'Title: Command tests - {run}',
+    page = ['---', 'cssclasses:', '  - full-width', '---', f'Date: {time.strftime("%Y-%m-%d")}', f'Title: {run}',
             'Tags: #active-ragdoll #training #tests', '', f'# Command tests: {run}', '',
-            f'Back to [[Training Plan]] · `python command_tests.py {run}/latest.pt` · net at iteration {ck["it"]} '
+            f'Back to [[Training Plan]] · student [[{student}]] · `python command_tests.py {student}/latest.pt` · net at iteration {ck["it"]} '
             f'(teacher {meta.get("teacher")} at {meta.get("teacher_it")}) · {time.strftime("%Y-%m-%d %H:%M")}', '',
             'No clip anywhere: he starts from the idle clip\'s first frame and then gets only the character\'s commands '
             '(velocity in its own frame and turn rate, as the game gives them). The character\'s heading and position are '
@@ -815,6 +864,12 @@ def main():
         elif test == 'noise':
             imgs = fig_noise(o, m, labels, run)
             gifs.append(gif_args(o, len(labels) - 3, run, test, labels[-3]))
+        elif test == 'crouch':
+            imgs = fig_lines(o, m, labels, run, 'crouch_height', [('ph', 'ph_cmd', None, 'pelvis height')],
+                             'Crouch: pelvis height above the ground', ylab='m')
+            imgs += fig_lines(o, m, labels, run, test, [('vg', 'cmd_v', 2, 'forward'), ('vg', 'cmd_v', 0, 'right')],
+                              'Crouch: velocity in the character frame')
+            gifs += [gif_args(o, i, run, test, labels[i]) for i in range(len(labels))]
         elif test == 'friction':
             imgs = fig_friction(o, m, labels, run)
             gifs += [gif_args(o, i, run, test, labels[i]) for i in range(len(labels))]
@@ -834,7 +889,7 @@ def main():
             for k, g in enumerate(pool.imap_unordered(gif_job, gifs)):
                 if k % 10 == 0:
                     print(f'   {k + 1}/{len(gifs)} {g}', flush=True)
-    path = os.path.join(TR.PAGES, f'Command tests - {run}.md')
+    path = os.path.join(TR.PAGES, f'{run}.md')
     open(path, 'w', encoding='utf8').write('\n'.join(page + summary + [''] + body))
     print('page:', path)
 

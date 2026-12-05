@@ -4,6 +4,7 @@ The laptop GPU throws occasional driver faults (CUDA 715 "illegal instruction", 
 the trainer. latest.pt is saved every 25 iterations, so a restart loses at most that much.
 
   python teacher_watch.py --set stand_unarmed            (any fs_teacher.py arguments; --resume is added for you)
+  Run folder: the set's latest Teacher_<n>_<Set> (run_names.py) goes on; --new starts Teacher_<n+1>; --run picks one.
 
 - Exit 0 (finished, or the STOP file): the watchdog ends too. A STOP file always ends it.
 - A crash: logged to <run>/crashes.log, 30 s rest, then fs_teacher --resume.
@@ -26,9 +27,18 @@ def arg(args, name, default=None):
 
 
 def main():
+    import run_names as RN
     args = sys.argv[1:]
-    run = arg(args, '--run') or 'track_' + arg(args, '--set', 'stand_unarmed')
-    run = os.path.join(HERE, run)
+    new = '--new' in args
+    args = [x for x in args if x != '--new']
+    st = arg(args, '--set', 'stand_unarmed')
+    if arg(args, '--run'):
+        name = RN.resolve(arg(args, '--run'))
+        args[args.index('--run') + 1] = name
+    else:          # the set's latest Teacher_<n> run goes on; --new (or none yet) starts the next number
+        name = (None if new else RN.latest('Teacher', st)) or RN.next_name('Teacher', st)
+        args += ['--run', name]
+    run = os.path.join(HERE, name)
     os.makedirs(run, exist_ok=True)
     stop, pause, prog = (os.path.join(run, n) for n in ('STOP', 'PAUSE', 'progress.csv'))
     if os.path.exists(stop):

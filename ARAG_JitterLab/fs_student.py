@@ -39,6 +39,9 @@ def qconj(q):
     return torch.cat([q[..., :1], -q[..., 1:]], -1)
 
 
+STANCE_IN = True      # the stance command (1 crouched, 0 standing) after cmd_w; nets before it (command_only_v1) lack it
+
+
 class StudentEnv(T.TrackEnv):
     """TrackEnv driven by ABSOLUTE targets. obs() = the student's inputs; tobs() = the teacher's (needs the clip).
     cmd: None = the clip's character commands; else a dict of tensors (N,) / (N, 3) set by the caller:
@@ -90,16 +93,17 @@ class StudentEnv(T.TrackEnv):
         """(character frame rows G (N,3,3), character yaw (N,), velocity in G (N,3), turn rate (N,))"""
         if self.cmd is not None:
             c = self.cmd
-            return T.yaw_rows_t(c['gyaw']), c['gyaw'], c['v'], c['w']
+            st = c.get('stance', torch.zeros_like(c['w']))
+            return T.yaw_rows_t(c['gyaw']), c['gyaw'], c['v'], c['w'], st
         ref = self.ref
         g, k1 = self.gidx(0), self.gidx(SUB)
-        return self.Gx(g), ref.gyaw[g] + self.xyaw, ref.Gvg[k1], ref.yawr[k1] + self.xw
+        return self.Gx(g), ref.gyaw[g] + self.xyaw, ref.Gvg[k1], ref.yawr[k1] + self.xw, ref.st[k1]
 
     def obs(self):
         ref, gs = self.ref, self.gs
         R, P, C = self.frames()
         self.R, self.P, self.C = R, P, C
-        G, gyaw, v, w = self.commands()
+        G, gyaw, v, w, st = self.commands()
         R0 = R[:, 0]
         hv = lambda x: mv(G, x)
         ang = torch.cat([qlog(gs.q[:, self.balls]).flatten(1), gs.q[:, self.hinges, 0]], 1)
@@ -109,7 +113,7 @@ class StudentEnv(T.TrackEnv):
         ground = gs.slope[:, 0] * P[:, 0, 0] + gs.slope[:, 1] * P[:, 0, 2]     # pelvis height above the ground under it
         o = [(P[:, 0, 1] - ground).unsqueeze(1), hv(R0[:, :, 1]), hv(R0[:, :, 2]), hv(mv(R0, gs.qd[:, 0, 3:])),
              hv(mv(R0, gs.qd[:, 0, :3])), ang, vel * 0.1,
-             v, w.unsqueeze(1), hv(self.vcom), self.wyaw.unsqueeze(1),
+             v, w.unsqueeze(1)] + ([st.unsqueeze(1)] if STANCE_IN else []) + [hv(self.vcom), self.wyaw.unsqueeze(1),
              torch.stack([dpsi.sin(), dpsi.cos()], 1), fn,
              self.prev_abs if self.prev_abs is not None else torch.zeros(self.N, self.n_act, device=DEV)]
         return torch.nan_to_num(torch.cat(o, 1), 0.0, 0.0, 0.0)
@@ -172,6 +176,8 @@ def make_env(ref, links, skin, N, w, mu, seed):
 def load_student(path, links=None, skin=None):
     ck = torch.load(path, map_location=DEV, weights_only=False)
     m = ck['meta']
+    global STANCE_IN
+    STANCE_IN = m.get('inputs') != 'command_only_v1'
     st = Student(m['n_obs'], m['n_act']).to(DEV)
     st.load_state_dict(ck['student'])
     st.eval()
@@ -190,7 +196,9 @@ def train(a):
     tk = torch.load(a.teacher, map_location=DEV, weights_only=False)
     tm = tk['meta']
     names = tm['clips']
-    run = os.path.join(HERE, a.run or f'student_{tm["set"]}')
+    import run_names as RN
+    run = os.path.join(HERE, RN.resolve(a.run) if a.run else (RN.latest('Student', tm['set']) if a.resume else None) or RN.next_name('Student', tm['set']))
+    print(f'run folder {os.path.basename(run)}', flush=True)
     os.makedirs(run, exist_ok=True)
     links, skin = fs.load_model(fj.REF)
     print(f'teacher {a.teacher} (iteration {tk["it"]}), {len(names)} clips; loading the reference ...', flush=True)
@@ -213,7 +221,7 @@ def train(a):
         it0 = ck['it']
         print(f'resumed at iteration {it0}', flush=True)
     meta = dict(set=tm['set'], clips=names, teacher=os.path.basename(a.teacher), teacher_it=tk['it'], n_obs=env.n_obs,
-                n_act=env.n_act, sub=SUB, frame='character', inputs='command_only_v1', balls=ref.balls, hinges=ref.hinges,
+                n_act=env.n_act, sub=SUB, frame='character', inputs='command_only_v2' if STANCE_IN else 'command_only_v1', balls=ref.balls, hinges=ref.hinges,
                 ref_model=os.path.basename(fj.REF), mu=mu, tone=TONE)
     json.dump(meta, open(os.path.join(run, 'meta.json'), 'w'), indent=1)
     # loss scale: the teacher's residual units
@@ -330,6 +338,8 @@ def train(a):
                 while temp is not None and temp > a.max_temp - 10:
                     time.sleep(10)
                     temp = T.gpu_temp()
+    if it0 < a.iters:
+        RN.finish(run, it, (report, gifjob))     # the folder (+ vault page, media) gets its last iteration
 
 
 def export(path, out):
@@ -350,8 +360,8 @@ def export(path, out):
     groups = list(T.ft.GROUPS)
     fl = T.ft.face_loc(links)
     layout = ('pelvis_h 1, up_G 3, fwd_G 3, root_v_G 3, root_w_G 3, ball_logq 3x%d, hinge_q %d, ball_w*0.1 3x%d, hinge_w*0.1 %d, '
-              'cmd_v_G 3, cmd_w 1, vcom_G 3, wyaw 1, dpsi_sin_cos 2, foot_fn/weight 2, prev_action %d'
-              % (len(m['balls']), len(m['hinges']), len(m['balls']), len(m['hinges']), m['n_act']))
+              'cmd_v_G 3, cmd_w 1, %svcom_G 3, wyaw 1, dpsi_sin_cos 2, foot_fn/weight 2, prev_action %d'
+              % (len(m['balls']), len(m['hinges']), len(m['balls']), len(m['hinges']), 'cmd_stance 1, ' if m.get('inputs') != 'command_only_v1' else '', m['n_act']))
     with open(out, 'w', encoding='utf8', newline='\n') as f:
         f.write(f'fsstudent 1 obs {m["n_obs"]} act {m["n_act"]} layers {len(L)} hidden_act elu sub {m["sub"]} tone {TONE} '
                 f'norm_clip 5 face_link {T.ft.FACE_LINK} face_x {fl[0]:.9g} face_y {fl[1]:.9g} face_z {fl[2]:.9g} '

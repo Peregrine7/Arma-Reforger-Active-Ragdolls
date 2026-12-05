@@ -4,7 +4,7 @@
 //!   inputs: pelvis height above the ground under it; in the CHARACTER frame G (the game soldier's heading, rows
 //!   right / up / forward): pelvis up axis, pelvis forward axis, pelvis velocity, pelvis spin; joint angles (3-axis
 //!   joints as log-quaternions in link order, then hinges); joint speeds x 0.1; the COMMAND: the character's
-//!   velocity in G (3) and turn rate; his centre-of-mass velocity in G and his facing's turn rate, both over the last
+//!   velocity in G (3) and turn rate (+ his stance m_fStance, 1 crouched, in walk+crouch nets); his centre-of-mass velocity in G and his facing's turn rate, both over the last
 //!   decision; his facing vs the character's (sin, cos); foot loads / his weight (clamped 0..2); his last action.
 //!   outputs: ABSOLUTE joint targets (3-axis: log-quaternion, hinges: angle) then 6 stiffness groups (legL legR spine
 //!   head armL armR: kp = Kmax x clamp(tone + (1 - tone) s, 0.05, 1)). Hidden layers ELU, output linear.
@@ -22,6 +22,7 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 	float m_fCharW;			//!< the character's turn rate (rad/s, + = from forward toward his right... as atan2(x, z) grows)
 	protected float m_fCharYaw;
 	protected bool m_bCharYawSet;
+	protected bool m_bStanceIn;		//!< the net has the stance input after the turn rate (walk+crouch nets on; m_fStance)
 	protected string m_sRef = "";
 	protected ref array<string> m_aBallNames = {};
 	protected ref array<string> m_aHingeNames = {};
@@ -262,6 +263,9 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 			ok = m_aLinkNames[m_aHinges[h]] == m_aHingeNames[h];
 		int ndof = 3 * m_aBalls.Count() + m_aHinges.Count();
 		int nObs = 1 + 12 + 2 * ndof + 3 + 1 + 3 + 1 + 2 + 2 + m_iAct;
+		m_bStanceIn = m_iObs == nObs + 1;
+		if (m_bStanceIn)
+			nObs++;
 		if (!ok || m_iObs != nObs || m_iAct != ndof + 6)
 		{
 			ARAG_Log.V(string.Format("[ActiveRagdoll][fs] student net does not fit this body: obs %1 (body %2), act %3 (body %4)", m_iObs, nObs, m_iAct, ndof + 6), LogLevel.ERROR);
@@ -405,6 +409,8 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 		}
 		Push3(o, ARAG_FsRagdoll.MV(G, m_vGoalW));
 		o.Insert(m_fCharW);
+		if (m_bStanceIn)
+			o.Insert(m_fStance);
 		Push3(o, ARAG_FsRagdoll.MV(G, m_vVcom));
 		o.Insert(m_fWyaw);
 		float dpsi = Wrap(yaw - m_fCharYaw);

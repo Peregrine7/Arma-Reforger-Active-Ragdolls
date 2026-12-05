@@ -162,7 +162,7 @@ class Reference:
         self.ee = [nm.index(n) for n in ('footL', 'footR', 'handL', 'handR')]
         com = np.array([l.com for l in links])
         cols = {k: [] for k in ('Qb', 'Wb', 'Ah', 'Vh', 'rq', 'rp', 'rv', 'rw', 'C', 'P', 'R0', 'Rc',
-                                'Cv', 'G', 'gyaw', 'cyaw', 'Gvg', 'yawr', 'upg', 'rvg', 'Lg', 'Lr')}
+                                'Cv', 'G', 'gyaw', 'cyaw', 'Gvg', 'yawr', 'upg', 'rvg', 'Lg', 'Lr', 'st')}
         mass = np.array([l.mass for l in links], float)
         f_loc = np.asarray(ft.face_loc(links), float)
         sm = lambda x: np.stack([np.convolve(np.pad(x[:, k], CMD_SMOOTH // 2, mode='edge'), np.ones(CMD_SMOOTH) / CMD_SMOOTH, 'valid')
@@ -197,6 +197,7 @@ class Reference:
             cols['rp'].append(c.root_p[s0:e0])
             cols['rv'].append(c.root_v[s0:e0])
             cols['rw'].append(c.root_w[s0:e0])
+            cols['st'].append(np.asarray(c.stance[s0:e0], float))     # the game's stance: 1 crouched, 0 standing
             C = np.zeros((n, len(links), 3))
             Pk = np.zeros((n, len(links), 3))
             R0 = np.zeros((n, 3, 3))
@@ -664,7 +665,9 @@ def start_report(run, gifs):
 
 def train(a):
     names = clip_sets.clips(a.set)
-    run = os.path.join(HERE, a.run or f'track_{a.set}')
+    import run_names as RN
+    run = os.path.join(HERE, RN.resolve(a.run) if a.run else (RN.latest('Teacher', a.set) if a.resume else None) or RN.next_name('Teacher', a.set))
+    print(f'run folder {os.path.basename(run)}', flush=True)
     os.makedirs(run, exist_ok=True)
     links, skin = fs.load_model(fj.REF)
     print(f'set {a.set}: {len(names)} clips; loading the reference ...', flush=True)
@@ -890,6 +893,8 @@ def train(a):
                     time.sleep(10)
                     temp = gpu_temp()
                 print(f'  GPU {temp} C: going on', flush=True)
+    if it0 < a.iters:
+        RN.finish(run, it, (report, gifjob))     # the folder (+ vault page, media) gets its last iteration
 
 
 def evaluate(path):
@@ -914,7 +919,7 @@ def main():
     os.chdir(HERE)
     p = argparse.ArgumentParser()
     p.add_argument('--set', default='stand_unarmed')
-    p.add_argument('--run', default=None, help='run folder (default track_<set>)')
+    p.add_argument('--run', default=None, help='run folder or Teacher_<n> (default: a new Teacher_<n>_<Set>; with --resume the latest for the set)')
     p.add_argument('--envs', type=int, default=2048)
     p.add_argument('--horizon', type=int, default=24)
     p.add_argument('--iters', type=int, default=20000)
