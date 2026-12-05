@@ -16,7 +16,21 @@ _STAND = ('idle', 'turn',
           'walk_stop', 'walk_stop_back', 'walk_stop_left', 'walk_stop_right',
           'run_fwd', 'run_back', 'run_left', 'run_right')
 
+# WALK: standing still and walking every direction (with the stops), unarmed - the first set on the symmetric model
+_WALK = ('idle',
+         'walk_fwd', 'walk_back', 'side_left', 'side_right',
+         'walk_stop', 'walk_stop_back', 'walk_stop_left', 'walk_stop_right')
+
+# WALK + CROUCH + SPEED RAMP (6 Dec): the walk set, every crouch clip (idle, moving, stops, going down / up), and
+# accel_fwd (walk -> run -> sprint). No standing starts: moving clips start at cruising speed (start_frame).
+_CROUCH = ('crouch_idle', 'crouch_fwd', 'crouch_back', 'crouch_left', 'crouch_right',
+           'crouch_stop_fwd', 'crouch_stop_back', 'crouch_stop_left', 'crouch_stop_right',
+           'crouch_down', 'stand_up', 'walk_crouch', 'crouchwalk_stand')
+_WALK_CROUCH_RAMP = _WALK + _CROUCH + ('accel_fwd',)
+
 SETS = {
+    'walk_unarmed': tuple(f'{m}__unarmed' for m in _WALK),
+    'walk_crouch_ramp_unarmed': tuple(f'{m}__unarmed' for m in _WALK_CROUCH_RAMP),
     'stand_unarmed': tuple(f'{m}__unarmed' for m in _STAND),
 }
 
@@ -25,8 +39,10 @@ SETS = {
 # no body could do it). The net takes over a soldier who is already moving, so these clips start where the root first
 # reaches cruising speed: training spawns and evals all begin mid-stride. A clip with a game SNAP early on (turn: the
 # game spins him ~165 deg in 0.2 s) starts once he has settled after it.
-MOVING = ('walk', 'side', 'run', 'sprint', 'accel')
-RAMP = ('accel',)   # speeding up the whole clip: start once he walks (1 m/s), not at 90 % of the top speed
+MOVING = ('walk', 'side', 'run', 'sprint', 'accel', 'crouch_fwd', 'crouch_back', 'crouch_left', 'crouch_right',
+          'crouch_stop', 'crouchwalk')
+RAMP = ('accel', 'crouchwalk')   # speed changing through the clip: start once he moves at RAMP_V, not at 90 % of the top speed
+RAMP_V = {'accel': 1.0, 'crouchwalk': 0.7}
 
 SETTLE = 6          # frames past the 90 %-of-cruise point
 
@@ -66,7 +82,8 @@ def start_frame(name, root_p, root_q=None):
     v = np.convolve(v, np.ones(15) / 15, 'same')
     cruise = np.percentile(v, 90)
     if name.split('__')[0].startswith(RAMP):
-        return min(int(np.argmax(v >= 1.0)) + SETTLE, len(p) // 2)
+        rv = next(x for k_, x in RAMP_V.items() if name.split('__')[0].startswith(k_))
+        return min(int(np.argmax(v >= rv)) + SETTLE, len(p) // 2)
     if cruise < 0.3:
         return 0
     return min(int(np.argmax(v >= 0.9 * cruise)) + SETTLE, len(p) // 2)

@@ -58,8 +58,12 @@ def measure(name):
     vf = np.zeros(n)
     yaw = np.zeros(n)
     for k in range(n):
-        Rk, Pk = c.fk(k)
-        F = Rk[ich] @ f_loc
+        if c.ghost_yaw is not None:
+            # the CHARACTER's forward (the game's soldier entity, recorder API 13)
+            F = np.array([np.sin(c.ghost_yaw[k]), 0.0, np.cos(c.ghost_yaw[k])])
+        else:
+            Rk, Pk = c.fk(k)
+            F = Rk[ich] @ f_loc
         F[1] = 0
         F /= max(np.linalg.norm(F), 1e-9)
         Rt = np.array([F[2], 0.0, -F[0]])
@@ -125,7 +129,10 @@ def gif(c, name, info):
     right0, up0, fwd0 = fj.body_frame(c.links)
     ich = [l.name for l in c.links].index('chest')
     R0f, P0f = c.fk(0)
-    F0 = R0f[ich] @ (np.asarray(c.links[ich].rest_R, float).T @ fwd0)
+    if c.ghost_yaw is not None:
+        F0 = np.array([np.sin(c.ghost_yaw[0]), 0.0, np.cos(c.ghost_yaw[0])])
+    else:
+        F0 = R0f[ich] @ (np.asarray(c.links[ich].rest_R, float).T @ fwd0)
     F0[1] = 0
     F0 /= max(np.linalg.norm(F0), 1e-9)
     Hd0 = np.array([[F0[2], 0.0, -F0[0]], [0.0, 1.0, 0.0], [F0[0], 0.0, F0[2]]])
@@ -178,22 +185,34 @@ def page(rows):
             return '-'
         top = sorted(p.items(), key=lambda kv: -kv[1])[:2]
         return ', '.join(f'{k} {v:.0f}' for k, v in top)
+    def row(r):
+        wk = r['weapon'] + (f' {r["weapon_kg"]:.2f} kg' if r['weapon_kg'] else '')
+        return (f'| {r["clip"]} | [[{r["clip"]}.gif]] | {r["seconds"]} | {wk} | {r["crouched"]:.0%} | {r["v_fwd_mid"]} | {r["v_right_mid"]} | '
+                     f'{r["speed_peak"]} | {r["turn_deg"]:.0f} | {r["pelvis_mean"]} | {past(r)} | {", ".join(r.get("sets") or []) or "-"} |')
+
     lines = ['---', 'cssclasses:', '  - full-width', '---', 'Date: ' + time.strftime('%Y-%m-%d'), 'Title: Mocap Library', 'Tags: #active-ragdoll #training #mocap', '',
              '# Mocap Library', '', 'Back to [[Neural Net MOC]] · [[Training Plan]]', '',
              'Every clip recorded from the game (`ARAG_JitterLab/mocap/`), drawn as stick figures (side, front, top).', '',
-             '- **Velocities:** in his own facing frame (his chest; the game turns the hips into a sidestep), the mean over the middle half, 0.25 s smoothing.',
+             '- **Model:** recorded in the ' + ('SYMMETRIC reference model (`ARAG_FsRefSym.txt`, null stance T-pose)' if fj.SYM else 'OLD reference model (`ARAG_FsRef.txt`, his idle stance)') + f', {time.strftime("%d %b %Y")}. Joint values only mean something in that model.',
+             "- **Velocities:** in the character's own facing frame (the game's soldier entity; older clips: his chest), the mean over the middle half, 0.25 s smoothing. `accel_fwd` ramps walk -> run -> sprint, so its mean is the middle of the ramp; see peak.",
              '- **Past range:** the worst joints beyond the joint ranges (deg). Those frames cannot be tracked exactly on our body.',
              '- **Names:** every clip says what he holds: `__unarmed`, `__pistol` (1.1 kg), `__rifle` (4.0 kg).',
              '- **Training sets** (`clip_sets.py`): ' + ' · '.join(f'**{k}** {len(v)} clips' for k, v in cs.SETS.items()) + '. The set column says which.',
-             '- **Gaps:** run back / left / right only unarmed; no reaction clips (flinch, grab).',
-             '- **Known bad:** the jump clips swing the right arm ~120 deg past its range; leave them out of training.',
+             '- **Gaps:** see Coverage; no reaction clips (flinch, grab).',
              '- Regenerate: `python mocap_library.py` (GIFs + numbers + this page).', '',
-             '| clip | gif | s | weapon | crouched | fwd m/s | right m/s | peak m/s | turn ° | pelvis m | past range | set |',
-             '|---|---|---|---|---|---|---|---|---|---|---|---|']
-    for r in rows:
-        wk = r['weapon'] + (f' {r["weapon_kg"]:.2f} kg' if r['weapon_kg'] else '')
-        lines.append(f'| {r["clip"]} | [[{r["clip"]}.gif]] | {r["seconds"]} | {wk} | {r["crouched"]:.0%} | {r["v_fwd_mid"]} | {r["v_right_mid"]} | '
-                     f'{r["speed_peak"]} | {r["turn_deg"]:.0f} | {r["pelvis_mean"]} | {past(r)} | {", ".join(r.get("sets") or []) or "-"} |')
+             '[[#Unarmed]] · [[#Pistol]] · [[#Rifle]] · [[#Coverage]]', '']
+    groups = [('Unarmed', 'nothing'), ('Pistol', 'pistol'), ('Rifle', 'rifle')]
+    for title, w in groups:
+        rg = [r for r in rows if r['weapon'] == w]
+        if not rg:
+            continue
+        lines += [f'## {title}', '', f'{len(rg)} clips.', '',
+                  '| clip | gif | s | weapon | crouched | fwd m/s | right m/s | peak m/s | turn ° | pelvis m | past range | set |',
+                  '|---|---|---|---|---|---|---|---|---|---|---|---|']
+        lines += [row(r) for r in rg]
+        lines += ['', f'### {title} gallery', '']
+        for r in rg:
+            lines += [f'#### {r["clip"]}', f'![[{r["clip"]}.gif]]', '']
     motions = sorted({r['motion'] for r in rows})
     have = {}
     for r in rows:
@@ -201,11 +220,6 @@ def page(rows):
     lines += ['', '## Coverage', '', '| motion | nothing | pistol | rifle |', '|---|---|---|---|']
     for m in motions:
         lines.append(f'| {m} | ' + ' | '.join('yes' if w in have[m] else '**missing**' for w in ('nothing', 'pistol', 'rifle')) + ' |')
-    lines += ['', '## Gallery', '']
-    for r in rows:
-        lines.append(f'### {r["clip"]}')
-        lines.append(f'![[{r["clip"]}.gif]]')
-        lines.append('')
     os.makedirs(os.path.dirname(PAGE), exist_ok=True)
     open(PAGE, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
 

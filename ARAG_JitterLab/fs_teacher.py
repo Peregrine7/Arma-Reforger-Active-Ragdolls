@@ -51,13 +51,38 @@ FALL_PELVIS = 0.30       # m below the clip's pelvis: fallen
 FALL_HEAD = 0.35         # m below the clip's head: fallen
 CONTACT_N = 5.0          # N of ground force on any part but the feet: fallen
 CMD_SMOOTH = 31          # frames: the clip's cruising velocity / turn rate is averaged over this (0.5 s)
-NOT_TESTED = ('turn',)   # trained on, not in the success test (the game's turn-on-the-spot: no take-over task)
+NOT_TESTED = ('turn',)
+# the eval's per-clip SCORES (0..1, means over the time he stays up): the reward's categories
+SCORES = ('speed', 'facing', 'balance', 'joints', 'shape', 'joint_vel')
+# + POSITION DRIFT: his pelvis vs the clip's, each from where the take-over put it (horizontal, metres) - the
+# integral of the velocity error, so a little slow or a little sideways every step adds up
+DRIFT_K = 2.0       # s_position = exp(-DRIFT_K drift^2): 0.25 m -> 0.88, 0.5 m -> 0.61, 1 m -> 0.14
+EVAL_COLS = (['it', 'clip', 'success', 'held_s', 'clip_s', 'speed', 'clip_speed', 'fell', 'fell_touch', 'turn_err']
+             + [f's_{k}' for k in SCORES] + ['drift_end', 'drift_mean', 's_position'])   # trained on, not in the success test (the game's turn-on-the-spot: no take-over task)
 SPEED_TOL, SPEED_MIN = 0.15, 0.15    # success: average velocity within 15 % of the clip's, at least 0.15 m/s
 YAW_TOL, YAW_MIN = 0.20, 0.10        # success: average turn rate within 20 %, at least 0.1 rad/s
 RES_BALL = ft.RES_BALL
 RES_HINGE = ft.RES_HINGE
 TONE = ft.TONE
 DEV = torch.device('cuda:0')
+# STANDING STARTS (--starts walk_fwd --start_p 0.25): these clips keep their start from standing (frame 0). Spawns
+# stay HOT (a random frame from cruising speed on) except a START_P share, which spawns at frame 0 (standing) and
+# must start walking. Other clips as before.
+STARTS = ()
+START_P = 0.25
+# EXTRA TURNS (--turn_p, --turn_max): a share of episodes gets a turn rate added to the character (rad/s, uniform
+# +-TURN_MAX, re-drawn on average every TURN_HOLD s): his commanded heading turns while the clip's pose plays, so
+# turning while walking / standing is learnt from the physics, without turn recordings. Style targets are joint
+# angles and the body relative to the pelvis, so they hold in the turned frame.
+TURN_P = 0.0
+TURN_MAX = 1.0
+TURN_HOLD = 3.0
+
+
+def yaw_rows_t(yaw):
+    fx, fz = torch.sin(yaw), torch.cos(yaw)
+    z, o = torch.zeros_like(fx), torch.ones_like(fx)
+    return torch.stack([torch.stack([fz, z, -fx], -1), torch.stack([z, o, z], -1), torch.stack([fx, z, fz], -1)], -2)
 
 
 # -- quaternions (w, x, y, z), batched over leading dims -------------------------------------------
@@ -114,6 +139,18 @@ def yaw_rows(yaw):
     return Hr
 
 
+def frozen_ends(c, tol=1e-5):
+    """(first moving frame, end of the moving frames) of clip c: leading / trailing runs of identical frames dropped"""
+    X = np.concatenate([np.asarray(c.jq[i]).reshape(c.n, -1) for i in range(1, len(c.jq))]
+                       + [np.asarray(c.root_p), np.asarray(c.root_q)], 1)
+    moving = np.abs(np.diff(X, axis=0)).max(1) >= tol
+    if not moving.any():
+        return 0, c.n
+    a = int(np.argmax(moving))
+    b = c.n - int(np.argmax(moving[::-1]))
+    return a, b
+
+
 # -- the reference: every clip of the set, frames concatenated -------------------------------------
 class Reference:
     def __init__(self, names, links):
@@ -138,19 +175,28 @@ class Reference:
             c = ft.Clip(name, clamp=joints)                 # poses moved into the clinical ranges
             self.clamped[name] = c.clamped
             s0 = clip_sets.start_frame(name, c.root_p, c.root_q)     # moving clips: from cruising speed; after snaps
-            n = c.n - s0
+            self.hot = getattr(self, 'hot', [])
+            if name.split('__')[0] in STARTS:
+                self.hot.append(s0)          # spawns from cruising speed start here; frame 0 = standing
+                s0 = 0
+            else:
+                self.hot.append(0)
+            # FROZEN frames (the recorder holding a pose, bit-identical) cut from the start and the end
+            fz, e0 = frozen_ends(c)
+            s0 = max(s0, fz)
+            n = e0 - s0
             self.start.append(s0)
             self.off.append(n0)
             self.len.append(n)
             n0 += n
-            cols['Qb'].append(np.stack([c.jq[i][s0:] for i in self.balls], 1))
-            cols['Wb'].append(np.stack([c.jv[i][s0:] for i in self.balls], 1))
-            cols['Ah'].append(np.stack([c.jq[i][s0:] for i in self.hinges], 1))
-            cols['Vh'].append(np.stack([c.jv[i][s0:] for i in self.hinges], 1))
-            cols['rq'].append(c.root_q[s0:])
-            cols['rp'].append(c.root_p[s0:])
-            cols['rv'].append(c.root_v[s0:])
-            cols['rw'].append(c.root_w[s0:])
+            cols['Qb'].append(np.stack([c.jq[i][s0:e0] for i in self.balls], 1))
+            cols['Wb'].append(np.stack([c.jv[i][s0:e0] for i in self.balls], 1))
+            cols['Ah'].append(np.stack([c.jq[i][s0:e0] for i in self.hinges], 1))
+            cols['Vh'].append(np.stack([c.jv[i][s0:e0] for i in self.hinges], 1))
+            cols['rq'].append(c.root_q[s0:e0])
+            cols['rp'].append(c.root_p[s0:e0])
+            cols['rv'].append(c.root_v[s0:e0])
+            cols['rw'].append(c.root_w[s0:e0])
             C = np.zeros((n, len(links), 3))
             Pk = np.zeros((n, len(links), 3))
             R0 = np.zeros((n, 3, 3))
@@ -179,11 +225,11 @@ class Reference:
             cv = sm(cv)
             fw = np.einsum('kij,j->ki', Rc, f_loc)
             cyaw = np.unwrap(np.arctan2(fw[:, 0], fw[:, 2]))           # his chest's facing (world yaw)
-            gyaw = np.unwrap(c.ghost_yaw[s0:])                         # the character's forward (world yaw)
+            gyaw = np.unwrap(c.ghost_yaw[s0:e0])                         # the character's forward (world yaw)
             G = yaw_rows(gyaw)
             gv = np.zeros((n, 3))
             if n > 1:
-                gv[:, [0, 2]] = np.gradient(c.ghost_p[s0:], axis=0) * 60.0
+                gv[:, [0, 2]] = np.gradient(c.ghost_p[s0:e0], axis=0) * 60.0
             gv = sm(gv)
             yr = sm((np.gradient(gyaw) * 60.0)[:, None])[:, 0] if n > 1 else np.zeros(n)
             Hr = yaw_rows(cyaw)
@@ -194,12 +240,13 @@ class Reference:
             cols['Gvg'].append(np.einsum('kij,kj->ki', G, gv))
             cols['yawr'].append(yr)
             cols['upg'].append(np.einsum('kij,kj->ki', G, R0[:, :, 1]))
-            cols['rvg'].append(np.einsum('kij,kj->ki', G, c.root_v[s0:]))
+            cols['rvg'].append(np.einsum('kij,kj->ki', G, c.root_v[s0:e0]))
             cols['Lg'].append(np.einsum('kij,knj->kni', G, C - Pk[:, :1]))
             cols['Lr'].append(np.einsum('kij,knj->kni', Hr, C - Pk[:, :1]))
         for k, v in cols.items():
             setattr(self, k, torch.tensor(np.concatenate(v), dtype=torch.float32, device=DEV))
         self.off = torch.tensor(self.off, device=DEV)
+        self.hot = torch.tensor(self.hot, device=DEV)
         self.mass = torch.tensor(mass, dtype=torch.float32, device=DEV)
         nm = [l.name for l in links]
         self.head = nm.index('head')
@@ -245,6 +292,9 @@ class TrackEnv:
         self.vcom = torch.zeros(N, 3, device=DEV)        # body velocity (world) and turn rate over the last decision
         self.wyaw = torch.zeros(N, device=DEV)
         self.prev_a = torch.zeros(N, self.n_act, device=DEV)   # the last decision's action (an input)
+        self.xyaw = torch.zeros(N, device=DEV)           # extra turn: heading added to the character's (rad)
+        self.xw = torch.zeros(N, device=DEV)             # ... and its rate (rad/s)
+        self.turn_p = TURN_P
         self.feet = torch.tensor(ref.feet, device=DEV)
         self.wt = float(ref.mass.sum()) * 9.81
         self.reset(torch.arange(N, device=DEV))
@@ -262,8 +312,11 @@ class TrackEnv:
         if self.start_f is not None:
             f = self.start_f[idx]
         else:
-            span = (L - (LOOK + 2 * SUB)).clamp_min(1)
-            f = (torch.rand(n, device=DEV, generator=self.g) * span).long()
+            h0 = ref.hot[cid]
+            span = (L - h0 - (LOOK + 2 * SUB)).clamp_min(1)
+            f = h0 + (torch.rand(n, device=DEV, generator=self.g) * span).long()
+            stand = (h0 > 0) & (torch.rand(n, device=DEV, generator=self.g) < START_P)
+            f = torch.where(stand, torch.zeros_like(f), f)
         self.cid[idx] = cid
         self.f[idx] = f
         self.t[idx] = 0
@@ -294,6 +347,22 @@ class TrackEnv:
         self.vcom[idx] = ref.Cv[g]
         self.wyaw[idx] = ref.yawr[g]
         self.prev_a[idx] = 0
+        gs.fn[idx] = 0                                   # no foot forces left over from the last episode
+        self.xyaw[idx] = 0
+        on = torch.rand(n, device=DEV, generator=self.g) < self.turn_p
+        self.xw[idx] = torch.where(on, (2 * torch.rand(n, device=DEV, generator=self.g) - 1) * TURN_MAX, torch.zeros(n, device=DEV))
+        self.wyaw[idx] += self.xw[idx]
+
+    def Gx(self, g):
+        """the character frame rows, turned by the extra turn"""
+        return yaw_rows_t(self.ref.gyaw[g] + self.xyaw)
+
+    def advance_turn(self):
+        self.xyaw = self.xyaw + self.xw * SUB * H
+        if self.turn_p > 0:
+            re = (torch.rand(self.N, device=DEV, generator=self.g) < SUB * H / TURN_HOLD) & (self.xw != 0)
+            new = (2 * torch.rand(self.N, device=DEV, generator=self.g) - 1) * TURN_MAX
+            self.xw = torch.where(re, new, self.xw)
 
     def cmass(self, C):
         m = self.ref.mass
@@ -317,7 +386,7 @@ class TrackEnv:
         R, P, C = self.frames()
         self.R, self.P, self.C = R, P, C
         g = self.gidx(0)
-        G = ref.G[g]                     # the CHARACTER frame (the game soldier's forward), not a body part
+        G = self.Gx(g)                   # the CHARACTER frame (the game soldier's forward), not a body part
         R0 = R[:, 0]
         k1, k2 = self.gidx(SUB), self.gidx(LOOK)
         hv = lambda v: mv(G, v)
@@ -329,13 +398,13 @@ class TrackEnv:
         # facing vs the character's and the clip's, the clip's pelvis and body shape vs his; foot contact (body
         # weights) and his last action. No world positions.
         local = mv(G.unsqueeze(1), C - P[:, :1])
-        dpsi = wrap(self.yaw(R[:, ref.chest]) - ref.gyaw[g])          # his facing relative to the character
+        dpsi = wrap(self.yaw(R[:, ref.chest]) - ref.gyaw[g] - self.xyaw)   # his facing relative to the character
         cpsi = wrap(ref.cyaw[k1] - ref.gyaw[k1])                       # the clip's
         fn = (gs.fn[:, self.feet] / self.wt).clamp(0.0, 2.0)
         o = [P[:, 0, 1:2], hv(R0[:, :, 1]), hv(R0[:, :, 2]), hv(mv(R0, gs.qd[:, 0, 3:])), hv(mv(R0, gs.qd[:, 0, :3])),
              ang, vel * 0.1, tgt(k1), tgt(k2),
              ref.rp[k1, 1:2], ref.upg[k1], ref.rvg[k1],
-             ref.Gvg[k1], ref.Gvg[k2], ref.yawr[k1].unsqueeze(1), ref.yawr[k2].unsqueeze(1),
+             ref.Gvg[k1], ref.Gvg[k2], (ref.yawr[k1] + self.xw).unsqueeze(1), (ref.yawr[k2] + self.xw).unsqueeze(1),
              hv(self.vcom), self.wyaw.unsqueeze(1),
              (ref.Lg[k1] - local).flatten(1),
              torch.stack([dpsi.sin(), dpsi.cos(), cpsi.sin(), cpsi.cos()], 1), fn, self.prev_a]
@@ -357,6 +426,7 @@ class TrackEnv:
         for _ in range(SUB):
             gs.step()
         self.prev_a = a
+        self.advance_turn()
         self.f += SUB
         self.t += 1
         R, P = gs.fk()
@@ -381,12 +451,12 @@ class TrackEnv:
         Hd = facing(R[:, ref.chest], self.f_loc)
         # TASK (character frame G: his velocity vs the character's, so the direction counts), facing, pelvis
         # height + uprightness
-        G = ref.G[g]
+        G = self.Gx(g)
         vh = mv(G, self.vcom)
         vr = ref.Gvg[g]
         dv2 = (vh[:, 0] - vr[:, 0]) ** 2 + (vh[:, 2] - vr[:, 2]) ** 2
-        dyaw = self.wyaw - ref.yawr[g]
-        dpsi = wrap(self.yaw(R[:, ref.chest]) - ref.cyaw[g])   # facing: the way the clip's soldier faces (world)
+        dyaw = self.wyaw - (ref.yawr[g] + self.xw)
+        dpsi = wrap(self.yaw(R[:, ref.chest]) - ref.cyaw[g] - self.xyaw)   # facing: the way the clip's soldier faces (world)
         dh = P[:, 0, 1] - ref.rp[g, 1]
         up = ((R[:, 0, :, 1] - ref.R0[g][:, :, 1]) ** 2).sum(-1)
         # speed: a tight kernel (precision) + one scaled to the clip's speed, so a run far too slow still gains by speeding up
@@ -401,12 +471,21 @@ class TrackEnv:
         ee = d2[:, ref.ee[0]] + d2[:, ref.ee[1]] + 0.3 * (d2[:, ref.ee[2]] + d2[:, ref.ee[3]])
         r_style = (0.20 * torch.exp(-2.0 * pose) + 0.10 * torch.exp(-40.0 * d2.mean(1)) + 0.10 * torch.exp(-20.0 * ee)
                    + 0.05 * torch.exp(-0.05 * vel))
+        # The balance between the two: style is a bonus, but the task is the main goal. 
+        r_balance = 0.7
+        r_prop_style = 1.0 - r_balance 
+        # Not using this weighting for now because d2, ee are part of style not task for some reason
         r = torch.nan_to_num(r_task + r_style, 0.0)
+        # per category, each 0..1 (1 = exactly the clip): for the eval's per-clip scores (SCORES order)
+        sc = torch.stack([0.5 * torch.exp(-2.0 * dv2) + 0.5 * torch.exp(-2.0 * rel), torch.exp(-2.0 * dpsi ** 2),
+                          torch.exp(-20.0 * dh ** 2 - 5.0 * up), torch.exp(-2.0 * pose),
+                          0.5 * torch.exp(-40.0 * d2.mean(1)) + 0.5 * torch.exp(-20.0 * ee), torch.exp(-0.05 * vel)], 1)
         # FALL: pelvis or head well below the clip's, or any part but the feet on the ground
         low = (dh < -FALL_PELVIS) | (C[:, ref.head, 1] - ref.C[g][:, ref.head, 1] < -FALL_HEAD)
         touch = (gs.fn[:, self.nonfoot] > CONTACT_N).any(1)
         fell = low | touch | ~ok
-        return r, {'fell': fell, 'vh': vh, 'vr': vr, 'dyaw': dyaw, 'dpsi': dpsi, 'pose': pose, 'touch': touch, 'low': low}
+        return r, {'fell': fell, 'vh': vh, 'vr': vr, 'dyaw': dyaw, 'dpsi': dpsi, 'pose': pose, 'touch': touch, 'low': low,
+                   'sc': torch.nan_to_num(sc, 0.0)}
 
 
 # -- policy ------------------------------------------------------------------------------------------
@@ -477,6 +556,7 @@ class Evaluator:
         self.start_s = fr * H                                   # (S, nc) seconds into the (trimmed) clip
         M = len(mus)
         self.ev = TrackEnv(ref, links, skin, M * S * nc, np.ones(len(ref.names)), seed=123)
+        self.ev.turn_p = 0.0         # the eval: the clips' own commands
         self.ev.start_f = torch.tensor(np.tile(fr.reshape(-1), M), device=DEV)          # env = (m, s, c)
         self.cid = torch.tensor(self.keep, device=DEV).repeat(M * S)
         self.mu = torch.tensor(np.repeat(mus, S * nc), dtype=torch.float32, device=DEV)
@@ -494,10 +574,17 @@ class Evaluator:
         rvs = torch.zeros(ev.N, 2, device=DEV)
         sw = torch.zeros(ev.N, device=DEV)          # ... his turn rate, the clip's
         rws = torch.zeros(ev.N, device=DEV)
+        ssc = torch.zeros(ev.N, len(SCORES), device=DEV)   # category scores summed while up
+        touch = torch.zeros(ev.N, dtype=torch.bool, device=DEV)    # fell by touching the ground (else: sank too low)
+        drift = torch.zeros(ev.N, device=DEV)       # the latest drift (m): at the end, his drift at the clip end / fall
+        sdrift = torch.zeros(ev.N, device=DEV)      # ... summed while up
+        spos = torch.zeros(ev.N, device=DEV)        # exp(-DRIFT_K drift^2) summed while up
         sim_p, ref_p, live = [], [], []
         sl = slice((M - 1) * S * nc, (M - 1) * S * nc + nc)     # GIFs: mu 1, taken over at frame 0
         with torch.no_grad():
             o = ev.obs()
+            p0s = ev.P[:, 0, [0, 2]].clone()
+            p0r = ref.P[ev.gidx(0)][:, 0, [0, 2]].clone()
             for _ in range(int(ref.len.max()) // SUB + 2):
                 if record:
                     sim_p.append(ev.P[sl].cpu().numpy().astype(np.float16))
@@ -511,6 +598,13 @@ class Evaluator:
                 rvs += info['vr'][:, [0, 2]] * on[:, None]
                 sw += ev.wyaw * on
                 rws += ref.yawr[g0] * on
+                ssc += info['sc'] * on[:, None]
+                d = ((ev.P[:, 0, [0, 2]] - p0s) - (ref.P[ev.gidx(0)][:, 0, [0, 2]] - p0r)).norm(dim=-1)
+                d = torch.nan_to_num(d, 10.0)
+                drift = torch.where(on > 0, d, drift)
+                sdrift += d * on
+                spos += torch.exp(-DRIFT_K * d ** 2) * on
+                touch |= dead & ~done & info['touch']
                 alive &= ~(dead & ~done)
                 held += (~done).float()
                 done |= dead | end
@@ -529,7 +623,18 @@ class Evaluator:
         avail = self.avail.reshape(M * S, nc).mean(0)
         vs_c = self.last['v_sim'].reshape(M * S, nc).mean(0)
         vr_c = self.last['v_ref'].reshape(M * S, nc).mean(0)
-        res = {n: (float(ok[i]), float(secs[i]), float(avail[i]), float(vs_c[i]), float(vr_c[i])) for i, n in enumerate(self.names)}
+        scores = (ssc / n).view(M * S, nc, len(SCORES)).mean(0).cpu().numpy()
+        fellc = (~alive).float().view(M * S, nc).mean(0).cpu().numpy()
+        touchc = touch.float().view(M * S, nc).mean(0).cpu().numpy()
+        terr = ((sw - rws).abs() / n[:, 0]).view(M * S, nc).mean(0).cpu().numpy()     # rad/s
+        d_end = drift.view(M * S, nc).mean(0).cpu().numpy()
+        d_mean = (sdrift / n[:, 0]).view(M * S, nc).mean(0).cpu().numpy()
+        s_pos = (spos / n[:, 0]).view(M * S, nc).mean(0).cpu().numpy()
+        # (success, held s, available s, his speed, the clip's, [scores], fell share, fell by touch share, turn err deg/s)
+        res = {n: (float(ok[i]), float(secs[i]), float(avail[i]), float(vs_c[i]), float(vr_c[i]),
+                   [float(x) for x in scores[i]], float(fellc[i]), float(touchc[i]), float(np.degrees(terr[i])),
+                   float(d_end[i]), float(d_mean[i]), float(s_pos[i]))
+               for i, n in enumerate(self.names)}
         traj = None
         if record:
             traj = dict(sim=np.stack(sim_p), ref=np.stack(ref_p), live=np.stack(live), par=np.array(self.par),
@@ -580,10 +685,11 @@ def train(a):
         agent.load_state_dict(ck['agent'])
         opt.load_state_dict(ck['opt'])
         it0, lr = ck['it'], ck['lr']
-        fail = np.array(ck.get('fail', fail))
-        miss = np.array(ck.get('miss', miss))
+        if len(ck.get('fail', [])) == len(names):          # same clips: keep the sampling state (else a new set)
+            fail = np.array(ck['fail'])
+            miss = np.array(ck.get('miss', miss))
         print(f'resumed at iteration {it0}', flush=True)
-    meta = dict(set=a.set, clips=names, start_frames=ref.start, n_obs=env.n_obs, n_act=env.n_act, sub=SUB, look=LOOK, fall=(FALL_PELVIS, FALL_HEAD, CONTACT_N), reward='task_v3', frame='character',
+    meta = dict(set=a.set, clips=names, start_frames=ref.start, n_obs=env.n_obs, n_act=env.n_act, sub=SUB, look=LOOK, fall=(FALL_PELVIS, FALL_HEAD, CONTACT_N), reward='task_v3', frame='character', starts=list(STARTS), start_p=START_P,
                 res_ball=RES_BALL, res_hinge=RES_HINGE, tone=TONE, face_link=ft.FACE_LINK, face_loc=env.f_loc.tolist(),
                 balls=ref.balls, hinges=ref.hinges, groups=list(ft.GROUPS), ref_model=os.path.basename(fj.REF), mu=mu)
     json.dump(meta, open(os.path.join(run, 'meta.json'), 'w'), indent=1)
@@ -604,7 +710,15 @@ def train(a):
     ev_path = os.path.join(run, 'eval.csv')
     if new_log or not os.path.exists(ev_path):
         with open(ev_path, 'w', newline='') as fe:
-            csv.writer(fe).writerow(['it', 'clip', 'success', 'held_s', 'clip_s', 'speed', 'clip_speed'])
+            csv.writer(fe).writerow(EVAL_COLS)
+    else:
+        with open(ev_path, newline='') as fe:
+            rows = list(csv.reader(fe))
+        if rows and rows[0] != EVAL_COLS:
+            with open(ev_path, 'w', newline='') as fe:
+                cw = csv.writer(fe)
+                cw.writerow(EVAL_COLS)
+                cw.writerows(r + [''] * (len(EVAL_COLS) - len(r)) for r in rows[1:])
     T, N = a.horizon, a.envs
     buf_o = torch.zeros(T, N, env.n_obs, device=DEV)
     buf_a = torch.zeros(T, N, env.n_act, device=DEV)
@@ -723,7 +837,9 @@ def train(a):
             with open(ev_path, 'a', newline='') as fe:
                 cw = csv.writer(fe)
                 for (n, v), L in zip(res.items(), lens):
-                    cw.writerow([it, n, round(v[0], 3), round(v[1], 3), round(L, 3), round(v[3], 3), round(v[4], 3)])
+                    cw.writerow([it, n, round(v[0], 3), round(v[1], 3), round(L, 3), round(v[3], 3), round(v[4], 3),
+                                 round(v[6], 3), round(v[7], 3), round(v[8], 1)] + [round(x, 3) for x in v[5]]
+                                + [round(v[9], 3), round(v[10], 3), round(v[11], 3)])
             if traj is not None:
                 tmp = os.path.join(run, 'eval_latest.tmp.npz')
                 np.savez_compressed(tmp, it=it, **traj)
@@ -785,8 +901,12 @@ def evaluate(path):
     agent.load_state_dict(ck['agent'])
     agent.eval()
     res, _ = Evaluator(ref, links, skin).run(agent)
-    for n, (ok, s, _, vs, vr) in res.items():
-        print(f'{n:28s} success {ok:4.0%}   held {s:4.1f} s   speed {vs:4.1f} / {vr:4.1f} m/s')
+    print(f'{"":28s} {"":13s} {"":11s} {"":20s} ' + ' '.join(f'{k[:7]:>7s}' for k in SCORES))
+    for n, v in res.items():
+        ok, s, _, vs, vr, sc = v[:6]
+        print(f'{n:28s} success {ok:4.0%}   held {s:4.1f} s   speed {vs:4.1f} / {vr:4.1f} m/s  '
+              + ' '.join(f'{x:7.2f}' for x in sc) + f'   fell {v[6]:.0%} (touch {v[7]:.0%})  turn err {v[8]:.0f} deg/s'
+              + f'   drift {v[9]:.2f} m at the end ({v[10]:.2f} mean, score {v[11]:.2f})')
     print(f'ALL: success {np.mean([v[0] for v in res.values()]):.0%}')
 
 
@@ -814,8 +934,15 @@ def main():
     p.add_argument('--max_temp', type=float, default=80.0, help='GPU C: pause until 10 C cooler')
     p.add_argument('--gif_every', type=int, default=100, help='report GIFs every N iterations (on an eval)')
     p.add_argument('--resume', action='store_true')
+    p.add_argument('--starts', default='', help='clips (motion names, comma list) that keep their standing start, e.g. walk_fwd')
+    p.add_argument('--start_p', type=float, default=0.25, help="share of those clips' spawns at the standing start")
+    p.add_argument('--turn_p', type=float, default=0.0, help='share of episodes with an extra turn rate')
+    p.add_argument('--turn_max', type=float, default=1.0, help='extra turn rate range (rad/s)')
     p.add_argument('--eval', default='')
     a = p.parse_args()
+    global STARTS, START_P, TURN_P, TURN_MAX
+    STARTS = tuple(x for x in a.starts.split(',') if x)
+    START_P, TURN_P, TURN_MAX = a.start_p, a.turn_p, a.turn_max
     if a.eval:
         evaluate(a.eval)
     else:

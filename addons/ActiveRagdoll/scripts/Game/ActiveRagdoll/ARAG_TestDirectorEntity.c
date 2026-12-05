@@ -135,6 +135,9 @@ class ARAG_TestDirectorEntity : GenericEntity
 	[Attribute("1", UIWidgets.CheckBox, "OUR SOLVER: replaced ragdolls run on our Featherstone physics (exact joints, no jitter). Off = the old Bullet ragdoll", category: "Ragdoll")]
 	protected bool m_bFeatherstone;
 
+	[Attribute("0", UIWidgets.ComboBox, "REFERENCE MODEL every take-over and the recorder use", category: "Ragdoll", enums: { new ParamEnum("OLD (built from his idle stance - the shipped nets')", "0"), new ParamEnum("SYMMETRIC (null stance - the new teacher's)", "1") })]
+	protected int m_iRefModel;
+
 	[Attribute("1", UIWidgets.CheckBox, "BALANCE (test): EVERY take-over balances with the trained net - the test soldier and anyone shot / killed in game. Off = limp", category: "Ragdoll")]
 	protected bool m_bFsBalance;
 
@@ -855,6 +858,7 @@ class ARAG_TestDirectorEntity : GenericEntity
 		bool labRuns = m_bSpawnTest && m_bRagReplace && (m_iRagReplaceMode == 6 || m_iRagReplaceMode == 7 || m_iRagReplaceMode == 10 || m_iRagReplaceMode == 11);
 		ARAG_RagdollSettings.s_bFeatherstone = m_bFeatherstone && !(m_bSpawnTest && m_bRagReplace && m_iRagReplaceMode == 6);
 		ARAG_RagdollSettings.s_bFsBalance = m_bFsBalance;
+		ARAG_RagdollSettings.s_iRefModel = m_iRefModel;
 		ARAG_RagdollSettings.s_sFsPolicy = m_sFsBalanceNet;
 		ARAG_RagdollSettings.s_vFsGoal = m_vFsGoal;
 		ARAG_RagdollSettings.s_bFsGoalFromMotion = m_bFsGoalFromMotion;

@@ -243,6 +243,9 @@ class ARAG_JitterLab
 			return;
 		m_mJob = vals;
 		m_mJobS = strs;
+		// a job may choose the reference model (0 old, 1 symmetric); otherwise the director's
+		if (m_mJob.Contains("ref_model"))
+			ARAG_RagdollSettings.s_iRefModel = m_mJob.Get("ref_model");
 		m_iJob = id;
 		StartJob();
 	}
@@ -824,7 +827,7 @@ class ARAG_JitterLab
 			float gyaw = Math.Atan2(gf[0], gf[2]);
 			m_FsFile.Write(row + string.Format(",%1,%2,%3,%4,%5", gs, gst, go[0], go[2], gyaw) + "\n");
 			if (m_iFsSteps == 0 && JobF("make_ref", 0) > 0.5)
-				m_McRag.SaveFsRef(ARAG_RagdollEntity.FS_REF);
+				m_McRag.SaveFsRef(ARAG_RagdollSettings.RefFile());
 			m_iFsSteps++;
 		}
 		m_fRecT = m_iFsSteps / 60.0;

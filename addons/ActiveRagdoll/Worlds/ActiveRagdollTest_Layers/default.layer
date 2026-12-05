@@ -4,7 +4,7 @@ ARAG_TestDirectorEntity ARAG_Director {
  m_fDistance 0
  m_fStartDelay 1
  m_bRagReplace 1
- m_iRagReplaceMode "JITTER LAB (Python drives it: jobs in $profile:ARAG_JitterLab - run jitterlab.py)"
- m_bDebugDraw 1
+ m_iRefModel "SYMMETRIC (null stance - the new teacher's)"
+ m_iLog None
  m_bLabels 0
 }

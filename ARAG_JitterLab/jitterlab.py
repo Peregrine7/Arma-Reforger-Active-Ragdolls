@@ -1096,8 +1096,13 @@ def _mocap_clips(a, lab):
     else:
         want = RIFLE_NEW if a.only == 'rifle' else (a.only.split(',') if a.only else None)   # --only rifle: the rifle set
     clips = MOCAP_CLIPS if not want else [c for c in MOCAP_CLIPS if c[0] in want]
-    if getattr(a, 'keep_ref', False):
+    sym = getattr(a, 'ref', 'old') == 'sym'
+    if getattr(a, 'keep_ref', False) or sym:
+        # the symmetric model is built by symmetric_ref.py, never by the game: no make_ref on it
         clips = [(n, {k: v for k, v in o.items() if k != 'make_ref'}) for n, o in clips]
+    # which reference model the game records in (the director's menu otherwise): 0 old, 1 symmetric
+    clips = [(n, {**o, 'ref_model': 1 if sym else 0}) for n, o in clips]
+    print('recording in the', 'SYMMETRIC (ARAG_FsRefSym.txt)' if sym else 'OLD (ARAG_FsRef.txt)', 'reference model', flush=True)
     if a.only:
         # the clips about to be overwritten are kept: mocap_archive/<date_time>/
         old = [f for n, _ in clips for f in (n + '.csv', n + '_model.txt', n + '_weapon.txt') if os.path.exists(os.path.join('mocap', f))]
@@ -1190,6 +1195,7 @@ def main():
     p = sub.add_parser('mocap', help='record reference motion from a ghost soldier (our joint coordinates)')
     p.add_argument('--only', default='', help="comma list of clips, 'rifle' (the rifle set) or 'stand' (stand_unarmed + accel_fwd)")
     p.add_argument('--keep_ref', action='store_true', help='re-record idle__unarmed without rebuilding the reference model')
+    p.add_argument('--ref', choices=('old', 'sym'), default='sym', help='reference model to record in: sym (symmetric_ref.py, default) or old (his idle stance)')
     p = sub.add_parser('noise')
     p.add_argument('--body', type=int, default=0)
     p.add_argument('--rate', type=int, default=60)

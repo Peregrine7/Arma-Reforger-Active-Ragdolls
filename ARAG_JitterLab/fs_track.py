@@ -101,6 +101,25 @@ def facing_rows(R_link, f_loc):
     return np.array([[fz, 0.0, -fx], [0.0, 1.0, 0.0], [fx, 0.0, fz]])
 
 
+_REF_LINKS = None
+
+
+def check_model(name, links, tol=0.02):
+    """a clip's joint values only mean something in the model it was recorded in: refuse a clip recorded in another
+    reference model than the one training / tools use (fs_joints.REF: ARAG_REF=sym or old)"""
+    global _REF_LINKS
+    if _REF_LINKS is None:
+        _REF_LINKS = fs.load_model(fj.REF, dt=np.float64, joints=False)[0]
+    d = max(float(np.abs(np.asarray(a.rr) - np.asarray(b.rr)).max() + np.abs(np.asarray(a.tree) - np.asarray(b.tree)).max())
+            for a, b in zip(links, _REF_LINKS))
+    if len(links) != len(_REF_LINKS) or d > tol:
+        other = 'old' if fj.SYM else 'symmetric'
+        raise ValueError(f'clip {name} was recorded in another reference model than {os.path.basename(fj.REF)} '
+                         f'(differs by {d:.3f}) - probably the {other} one. Set ARAG_REF=' + ('old' if fj.SYM else 'sym')
+                         + ' to use it, or re-record it: python jitterlab.py mocap --only ' + name
+                         + (' --ref sym' if fj.SYM else ''))
+
+
 class Clip:
     """one recorded clip on its own model: reference joint values, velocities, link world poses (FK)"""
 
@@ -109,6 +128,7 @@ class Clip:
         clinical ranges (the teacher: a spawn or a target past a limit is unreachable); None = as recorded"""
         self.name = name
         self.links, self.skin = fs.load_model(f'mocap/{name}_model.txt')
+        check_model(name, self.links)
         df = pd.read_csv(f'mocap/{name}.csv')
         self.n = len(df)
         L = self.links

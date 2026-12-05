@@ -6440,7 +6440,7 @@ class ARAG_RagdollEntity : GenericEntity
 			src = m_FsPoseSource;
 		if (!src || !src.GetAnimation())
 			return false;
-		FileHandle f = FileIO.OpenFile(ARAG_RagdollSettings.Resolve(FS_REF), FileMode.READ);
+		FileHandle f = FileIO.OpenFile(ARAG_RagdollSettings.Resolve(ARAG_RagdollSettings.RefFile()), FileMode.READ);
 		if (!f)
 			return false;
 		ARAG_FsRagdoll fs = new ARAG_FsRagdoll();
@@ -6532,11 +6532,11 @@ class ARAG_RagdollEntity : GenericEntity
 		f.Close();
 		int nl = fs.m_aL.Count();
 		// ANATOMICAL JOINTS (swing-twist cones, soft stops) - written for this reference model by fs_joints.py
-		if (ARAG_RagdollSettings.s_bAnatJoints && fs.LoadJoints(ARAG_RagdollSettings.Resolve(FS_JOINTS)))
-			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] anatomical joints loaded (%2)", m_sTag, FS_JOINTS), LogLevel.NORMAL);
+		if (ARAG_RagdollSettings.s_bAnatJoints && fs.LoadJoints(ARAG_RagdollSettings.Resolve(ARAG_RagdollSettings.JointsFile())))
+			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] anatomical joints loaded (%2)", m_sTag, ARAG_RagdollSettings.JointsFile()), LogLevel.NORMAL);
 		if (bad || found != nb || nl == 0 || corr.Count() != nl * 3)
 		{
-			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] reference model %2 does not fit this body (%3 of %4 bodies, %5 links) - built from his pose instead", m_sTag, FS_REF, found, nb, nl), LogLevel.WARNING);
+			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] reference model %2 does not fit this body (%3 of %4 bodies, %5 links) - built from his pose instead", m_sTag, ARAG_RagdollSettings.RefFile(), found, nb, nl), LogLevel.WARNING);
 			return false;
 		}
 		// where he stands: under the pelvis, on the real ground
@@ -6607,7 +6607,7 @@ class ARAG_RagdollEntity : GenericEntity
 		if (holdGain > 0)
 			fs.SetGains(holdGain, 0);
 		FsAdopt(fs);
-		ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] FEATHERSTONE from the REFERENCE MODEL (%2 links): his pose measured in its joints", m_sTag, nl), LogLevel.WARNING);
+		ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] FEATHERSTONE from the REFERENCE MODEL %3 (%2 links): his pose measured in its joints", m_sTag, nl, ARAG_RagdollSettings.RefFile()), LogLevel.WARNING);
 		return true;
 	}
 
@@ -6785,7 +6785,7 @@ class ARAG_RagdollEntity : GenericEntity
 	{
 		if (m_Fs)
 			return true;
-		if (!m_bFsNoRef && FileIO.FileExists(ARAG_RagdollSettings.Resolve(FS_REF)) && StartFsFromRef(holdGain))
+		if (!m_bFsNoRef && FileIO.FileExists(ARAG_RagdollSettings.Resolve(ARAG_RagdollSettings.RefFile())) && StartFsFromRef(holdGain))
 			return true;
 		return StartFsFromPose(holdGain);
 	}

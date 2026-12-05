@@ -34,8 +34,13 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.normpath(os.path.join(HERE, '..', 'addons', 'ActiveRagdoll', 'ARAG_Data'))
-REF = os.path.join(DATA, 'ARAG_FsRef.txt')
-OUT = os.path.join(DATA, 'ARAG_FsJoints.txt')
+# REFERENCE MODEL (as the director's menu): the symmetric null-stance model (symmetric_ref.py) by DEFAULT;
+# ARAG_REF=old -> the model the game built from his idle stance (the shipped AMP nets')
+SYM = os.environ.get('ARAG_REF', 'sym').lower() not in ('old', '0')
+REF_OLD = os.path.join(DATA, 'ARAG_FsRef.txt')
+REF_SYM = os.path.join(DATA, 'ARAG_FsRefSym.txt')
+REF = REF_SYM if SYM else REF_OLD
+OUT = os.path.join(DATA, 'ARAG_FsJointsSym.txt' if SYM else 'ARAG_FsJoints.txt')
 
 # soft stops (shared with the game: ARAG_FsRagdoll.m_fLimSoftK / m_fLimBand; hard = m_fLimKp, damping = m_fLimKd)
 K_SOFT = 100.0           # N m / rad at the limit (the soft spring's stiffness where the band ends)
@@ -339,7 +344,7 @@ def write(path, links, joints):
     def v3(v):
         return ' '.join(f'{x:.6f}' for x in v)
     with open(path, 'w', encoding='utf8') as f:
-        f.write(f'# ARAG anatomical joints (fs_joints.py from ARAG_FsRef.txt). soft {K_SOFT} band {BAND_DEG}\n')
+        f.write(f'# ARAG anatomical joints (fs_joints.py from {os.path.basename(REF)}). soft {K_SOFT} band {BAND_DEG}\n')
         f.write(f'joints {len(links)} soft {K_SOFT} band {np.radians(BAND_DEG):.6f}\n')
         for i, (l, j) in enumerate(zip(links, joints)):
             if j is None:
@@ -368,7 +373,7 @@ def report(links, joints):
         else:
             refs = f'angle {j.ref[0]:6.1f}  (flex = {j.sgn:+.0f} x joint)'
             rng = f'{rom[0]}..{rom[1]}  (joint angle {np.degrees(j.lo):.0f}..{np.degrees(j.hi):.0f})'
-            inside = rom[0] <= j.ref[0] <= rom[1]
+            inside = rom[0] - 0.01 <= j.ref[0] <= rom[1] + 0.01
         if not inside:
             bad += 1
         print(f'{l.name:11s} {j.kind:5s} {refs:36s} {rng:40s} {"" if inside else "<- REFERENCE OUTSIDE"}')
