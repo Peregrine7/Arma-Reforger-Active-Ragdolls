@@ -348,12 +348,14 @@ def export(path, out):
     links, _ = fs.load_model(fj.REF)
     nm = [l.name for l in links]
     groups = list(T.ft.GROUPS)
+    fl = T.ft.face_loc(links)
     layout = ('pelvis_h 1, up_G 3, fwd_G 3, root_v_G 3, root_w_G 3, ball_logq 3x%d, hinge_q %d, ball_w*0.1 3x%d, hinge_w*0.1 %d, '
               'cmd_v_G 3, cmd_w 1, vcom_G 3, wyaw 1, dpsi_sin_cos 2, foot_fn/weight 2, prev_action %d'
               % (len(m['balls']), len(m['hinges']), len(m['balls']), len(m['hinges']), m['n_act']))
     with open(out, 'w', encoding='utf8', newline='\n') as f:
         f.write(f'fsstudent 1 obs {m["n_obs"]} act {m["n_act"]} layers {len(L)} hidden_act elu sub {m["sub"]} tone {TONE} '
-                f'norm_clip 5 it {ck["it"]} set {m["set"]} teacher {m["teacher"]}@{m["teacher_it"]} ref {m["ref_model"]}\n')
+                f'norm_clip 5 face_link {T.ft.FACE_LINK} face_x {fl[0]:.9g} face_y {fl[1]:.9g} face_z {fl[2]:.9g} '
+                f'it {ck["it"]} set {m["set"]} teacher {m["teacher"]}@{m["teacher_it"]} ref {m["ref_model"]}\n')
         f.write('balls ' + ' '.join(nm[i] for i in m['balls']) + '\n')
         f.write('hinges ' + ' '.join(nm[i] for i in m['hinges']) + '\n')
         f.write('groups ' + ' '.join(groups) + '\n')
@@ -375,6 +377,10 @@ def export(path, out):
     st, _ = load_student(path)
     with torch.no_grad():
         ref = st.pi(st.norm(torch.tensor(x, device=DEV))).cpu().numpy()
+    # the game's check on load: one raw input row and the outputs it must give
+    with open(out, 'a', encoding='utf8', newline='\n') as f:
+        f.write('check ' + ' '.join(f'{v:.9g}' for v in x[0]) + '\n')
+        f.write('expect ' + ' '.join(f'{v:.9g}' for v in ref[0]) + '\n')
     print(f'exported {out}: {os.path.getsize(out) / 1e6:.1f} MB, max diff vs torch {np.abs(h - ref).max():.2e}')
 
 

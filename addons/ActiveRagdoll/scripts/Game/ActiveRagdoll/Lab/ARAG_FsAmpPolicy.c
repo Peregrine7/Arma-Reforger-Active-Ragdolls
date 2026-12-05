@@ -162,7 +162,15 @@ class ARAG_FsAmpPolicy
 		string line;
 		f.ReadLine(line);
 		f.Close();
-		return line.StartsWith("fsamp");
+		return line.StartsWith("fsamp") || line.StartsWith("fsstudent");
+	}
+
+	//! the right policy for a net file: the command-only STUDENT ("fsstudent", ARAG_FsStudentPolicy) or AMP ("fsamp")
+	static ARAG_FsAmpPolicy Create(string path)
+	{
+		if (ARAG_FsStudentPolicy.IsStudentFile(path))
+			return new ARAG_FsStudentPolicy();
+		return new ARAG_FsAmpPolicy();
 	}
 
 	bool Load(string path, ARAG_FsRagdoll fs)

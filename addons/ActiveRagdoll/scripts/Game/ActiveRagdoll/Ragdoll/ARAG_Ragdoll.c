@@ -6273,7 +6273,7 @@ class ARAG_RagdollEntity : GenericEntity
 		if ((m_bFsBalance || m_bFate) && ARAG_FsAmpPolicy.IsAmpFile(m_sFsPolicy))
 		{
 			// the AMP net (fs_amp.py, distilled): goal velocity = the director's (zero = stand)
-			ARAG_FsAmpPolicy amp = new ARAG_FsAmpPolicy();
+			ARAG_FsAmpPolicy amp = ARAG_FsAmpPolicy.Create(m_sFsPolicy);
 			if (amp.Load(m_sFsPolicy, m_Fs))
 			{
 				if (m_bFate)
@@ -6286,6 +6286,15 @@ class ARAG_RagdollEntity : GenericEntity
 				amp.m_iWeapon = m_iWeapon;
 				amp.m_fWeaponKg = m_fWeaponKg;
 				amp.m_fStance = m_fStance;
+				// the STUDENT works in the character's frame: the game soldier's heading at the take-over
+				ARAG_FsStudentPolicy stu = ARAG_FsStudentPolicy.Cast(amp);
+				if (stu && m_SkinSoldier)
+				{
+					vector cm4[4];
+					m_SkinSoldier.GetWorldTransform(cm4);
+					vector cf = cm4[2];
+					stu.SetCharacterYaw(Math.Atan2(cf[0], cf[2]));
+				}
 				if (m_bFsGoalFromMotion && (m_bBonePrevValid || m_vCharVel.Length() > 0.05))
 				{
 					// keep doing what he was doing: his own (hips) velocity, horizontal; slower than 0.3 m/s = stand
