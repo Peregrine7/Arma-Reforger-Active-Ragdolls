@@ -17,7 +17,7 @@
 class ARAG_JitterLab
 {
 	static const string DIR = "$profile:ARAG_JitterLab/";
-	static const int API = 11;	//!< bumped with lab / test changes: enf_test.py waits for a build at least this new
+	static const int API = 12;	//!< bumped with lab / test changes: enf_test.py waits for a build at least this new
 	static const int IDLE = 0;
 	static const int SPAWNED = 1;
 	static const int TAKING_OVER = 2;
@@ -517,10 +517,12 @@ class ARAG_JitterLab
 		m_iState = RECORDING;
 	}
 
-	//! MOCAP with a pistol: his handgun into his hands (the slot whose weapon is WT_HANDGUN), once
+	//! MOCAP with a weapon in hand, once: "pistol" = the slot whose weapon is WT_HANDGUN; "rifle" = the heaviest
+	//! other weapon of at least 2 kg (his rifle / MG - grenades and the like are lighter)
 	protected void McSelectPistol()
 	{
 		m_bMcPistol = true;
+		bool pistol = JobS("weapon", "") == "pistol";
 		SCR_ChimeraCharacter ch = SCR_ChimeraCharacter.Cast(m_Soldier);
 		if (!ch)
 			return;
@@ -529,20 +531,41 @@ class ARAG_JitterLab
 			return;
 		array<WeaponSlotComponent> slots = {};
 		wm.GetWeaponsSlots(slots);
+		BaseWeaponComponent best;
+		float bestKg = 2.0;
 		foreach (WeaponSlotComponent sl : slots)
 		{
 			IEntity w = sl.GetWeaponEntity();
 			if (!w)
 				continue;
 			BaseWeaponComponent wc = BaseWeaponComponent.Cast(w.FindComponent(BaseWeaponComponent));
-			if (wc && wc.GetWeaponType() == EWeaponType.WT_HANDGUN)
+			if (!wc)
+				continue;
+			bool hand = wc.GetWeaponType() == EWeaponType.WT_HANDGUN;
+			if (pistol && hand)
 			{
-				SCR_AIWeaponHandling.StartWeaponSwitchCharacter(ch.GetCharacterController(), wc);
-				Print("[ActiveRagdoll][lab] mocap: pistol into his hands", LogLevel.WARNING);
-				return;
+				best = wc;
+				break;
+			}
+			if (pistol || hand)
+				continue;
+			float kg = 0;
+			InventoryItemComponent ii = InventoryItemComponent.Cast(w.FindComponent(InventoryItemComponent));
+			if (ii)
+				kg = ii.GetTotalWeight();
+			if (kg >= bestKg)
+			{
+				best = wc;
+				bestKg = kg;
 			}
 		}
-		Print("[ActiveRagdoll][lab] mocap: this soldier has NO pistol", LogLevel.WARNING);
+		if (!best)
+		{
+			Print("[ActiveRagdoll][lab] mocap: this soldier has NO " + JobS("weapon", ""), LogLevel.WARNING);
+			return;
+		}
+		SCR_AIWeaponHandling.StartWeaponSwitchCharacter(ch.GetCharacterController(), best);
+		Print("[ActiveRagdoll][lab] mocap: " + JobS("weapon", "") + " into his hands", LogLevel.WARNING);
 	}
 
 	//! SCRIPTED motion: crouched at time t? (stance0 = 1 starts crouched; stance_t >= 0 switches once, at that time)
@@ -671,7 +694,7 @@ class ARAG_JitterLab
 		if (!m_bMcBuilt)
 		{
 			m_fMcWait -= dt;
-			if (JobS("weapon", "") == "pistol" && m_fMcWait < 1.2 && !m_bMcPistol)
+			if (JobS("weapon", "").Length() > 0 && m_fMcWait < 1.2 && !m_bMcPistol)
 				McSelectPistol();
 			if (JobF("motion", 0) == 20 && JobF("stance0", 0) > 0.5)
 			{

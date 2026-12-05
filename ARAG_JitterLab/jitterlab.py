@@ -1011,7 +1011,8 @@ def fsrag(a):
 
 UNARMED = '{2F912ED6E399FF47}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_Unarmed.et'
 PISTOL = '{42A502E3BB727CEB}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_HeliPilot.et'
-MOCAP_API = 10          # the Workbench build the recorder needs (ARAG_JitterLab.API): reference limits per its bend
+RIFLE = '{6058AB54781A0C52}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_AMG.et'   # a rifleman kit; the lab log says 'NO rifle' if not
+MOCAP_API = 12          # the Workbench build the recorder needs (ARAG_JitterLab.API): reference limits per its bend
 MOCAP_CLIPS = [
     ('idle', {'motion': 0, 'duration': 6, 'make_ref': 1}),   # FIRST: its model becomes $profile:ARAG_FsRef.txt
     ('walk_fwd', {'motion': 1, 'speed': 1, 'duration': 6}),
@@ -1046,6 +1047,10 @@ UNARMED_NEW = [f'{n}__unarmed' for n in CROUCH_SET] + ['turn__unarmed']
 _WV = ('idle', 'walk_fwd', 'walk_back', 'side_left', 'side_right', 'walk_stop', 'jump', 'run_fwd', 'sprint_fwd')
 MOCAP_CLIPS += [(f'{n}__unarmed', {**o, 'prefab': UNARMED}) for n, o in MOCAP_CLIPS if n in _WV]
 MOCAP_CLIPS += [(f'{n}__pistol', {**o, 'prefab': PISTOL, 'weapon': 'pistol'}) for n, o in MOCAP_CLIPS if n in _WV]
+# RIFLE variants: a US assistant MG with his rifle in hand (most soldiers in game carry one). The walking set
+# without the jump (the jump clips swing past range) plus the whole crouch / transition set
+RIFLE_NEW = [f'{n}__rifle' for n, o in MOCAP_CLIPS if (n in _WV and n != 'jump') or n in CROUCH_SET]
+MOCAP_CLIPS += [(f'{n}__rifle', {**o, 'prefab': RIFLE, 'weapon': 'rifle'}) for n, o in MOCAP_CLIPS if f'{n}__rifle' in RIFLE_NEW]
 MOCAP_CLIPS = [(n, {k: v for k, v in o.items() if not (k == 'make_ref' and '__' in n)}) for n, o in MOCAP_CLIPS]
 
 
@@ -1082,7 +1087,8 @@ def _mocap_clips(a, lab):
         shutil.copytree('mocap', arch)
         print('previous clips archived to', arch)
     os.makedirs('mocap', exist_ok=True)
-    clips = MOCAP_CLIPS if not a.only else [c for c in MOCAP_CLIPS if c[0] in a.only.split(',')]
+    want = RIFLE_NEW if a.only == 'rifle' else (a.only.split(',') if a.only else None)   # --only rifle: the rifle set
+    clips = MOCAP_CLIPS if not want else [c for c in MOCAP_CLIPS if c[0] in want]
     print('| clip | frames | frame-0 largest joint angle deg | root moved m | mean ghost speed m/s | root height m (min / max) |')
     print('|---|---|---|---|---|---|')
     for name, opt in clips:

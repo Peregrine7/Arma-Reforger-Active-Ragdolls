@@ -76,6 +76,30 @@ def heading_rows(R):
     return np.array([[fz, 0.0, -fx], [0.0, 1.0, 0.0], [fx, 0.0, fz]])
 
 
+FACE_LINK = 'chest'   # the FACING frame of new nets: his chest's forward (the game turns the hips into a sidestep)
+
+
+def face_loc(links, link=FACE_LINK):
+    """his forward direction in a link's own frame, from the model's rest pose (feet and hips: fs_joints.body_frame)"""
+    import fs_joints
+    right, up, fwd = fs_joints.body_frame(links)
+    i = [l.name for l in links].index(link)
+    return np.asarray(links[i].rest_R, float).T @ fwd
+
+
+def facing_rows(R_link, f_loc):
+    """the facing frame's rows (right, up, forward) from a link's world rotation and his forward in that link's frame
+    - heading_rows is the old pelvis-z frame (heading_rows(R) == facing_rows(R, (0, 0, 1)))"""
+    f = R_link @ np.asarray(f_loc, float)
+    fx, fz = f[0], f[2]
+    n = (fx * fx + fz * fz) ** 0.5
+    if n < 1e-6:
+        fx, fz, n = 0.0, 1.0, 1.0
+    fx /= n
+    fz /= n
+    return np.array([[fz, 0.0, -fx], [0.0, 1.0, 0.0], [fx, 0.0, fz]])
+
+
 class Clip:
     """one recorded clip on its own model: reference joint values, velocities, link world poses (FK)"""
 

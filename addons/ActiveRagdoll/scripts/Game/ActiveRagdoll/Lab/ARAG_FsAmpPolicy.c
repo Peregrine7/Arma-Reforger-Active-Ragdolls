@@ -19,6 +19,10 @@ class ARAG_FsAmpPolicy
 	float m_fHingeR = 1.4;
 	float m_fTone = 0.3;
 	float m_fVmax = 5.0;
+	//! the FACING frame the net was trained in: his forward = this link's rotation x this local direction. Nets
+	//! without it in their header use the old one: the pelvis's own z axis (link 0, (0 0 1))
+	string m_sFaceLink = "";
+	vector m_vFaceLoc = "0 0 1";
 	protected ref array<float> m_aMu = {};
 	protected ref array<float> m_aSd = {};
 	protected ref array<ref array<float>> m_aW = {};	//!< per layer: out x in, row-major
@@ -179,6 +183,8 @@ class ARAG_FsAmpPolicy
 			m_fHingeR = c.m_fHingeR;
 			m_fTone = c.m_fTone;
 			m_fVmax = c.m_fVmax;
+			m_sFaceLink = c.m_sFaceLink;
+			m_vFaceLoc = c.m_vFaceLoc;
 			m_aMu = c.m_aMu;
 			m_aSd = c.m_aSd;
 			m_aW = c.m_aW;
@@ -197,6 +203,8 @@ class ARAG_FsAmpPolicy
 		keep.m_fHingeR = m_fHingeR;
 		keep.m_fTone = m_fTone;
 		keep.m_fVmax = m_fVmax;
+		keep.m_sFaceLink = m_sFaceLink;
+		keep.m_vFaceLoc = m_vFaceLoc;
 		keep.m_aMu = m_aMu;
 		keep.m_aSd = m_aSd;
 		keep.m_aW = m_aW;
@@ -250,6 +258,14 @@ class ARAG_FsAmpPolicy
 				m_fTone = v.ToFloat();
 			else if (k == "v_max")
 				m_fVmax = v.ToFloat();
+			else if (k == "face_link")
+				m_sFaceLink = v;
+			else if (k == "face_x")
+				m_vFaceLoc = Vector(v.ToFloat(), m_vFaceLoc[1], m_vFaceLoc[2]);
+			else if (k == "face_y")
+				m_vFaceLoc = Vector(m_vFaceLoc[0], v.ToFloat(), m_vFaceLoc[2]);
+			else if (k == "face_z")
+				m_vFaceLoc = Vector(m_vFaceLoc[0], m_vFaceLoc[1], v.ToFloat());
 		}
 		f.ReadLine(line);
 		ReadFloats(line, m_aMu);
@@ -398,11 +414,16 @@ class ARAG_FsAmpPolicy
 		m_vGoalW = Hd[0] * right + Hd[2] * fwd;
 	}
 
-	protected static void Heading(ARAG_FsRagdoll fs, out vector Hd[3])
+	protected void Heading(ARAG_FsRagdoll fs, out vector Hd[3])
 	{
-		vector RT[3];
-		ARAG_FsRagdoll.Transpose(fs.m_aL[0].m_R, RT);
-		vector f = RT[2];
+		int li = 0;
+		if (m_sFaceLink.Length() > 0)
+		{
+			li = fs.Find(m_sFaceLink);
+			if (li < 0)
+				li = 0;
+		}
+		vector f = ARAG_FsRagdoll.MV(fs.m_aL[li].m_R, m_vFaceLoc);
 		float fx = f[0];
 		float fz = f[2];
 		float n = Math.Sqrt(fx * fx + fz * fz);

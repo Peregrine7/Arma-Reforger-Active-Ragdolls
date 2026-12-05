@@ -153,7 +153,7 @@ class ARAG_TestDirectorEntity : GenericEntity
 	[Attribute("2", UIWidgets.ComboBox, "LOG: what our ragdoll writes to the log (any scene this director is in)", category: "Ragdoll", enums: { new ParamEnum("None", "0"), new ParamEnum("Lite (one line per take-over / death / wake-up / knockdown, and errors)", "1"), new ParamEnum("Verbose (everything: bodies, joints, solver traces, hits)", "2") })]
 	protected int m_iLog;
 
-	[Attribute("1", UIWidgets.CheckBox, "TEST CAMERA + HUD in RELEASE TEST / POSETEST: a camera that goes to the new spawns and orbits (J/L, I/K, U/O, P auto, C off), and a panel with what the test does and each ragdoll's state", category: "Ragdoll")]
+	[Attribute("1", UIWidgets.CheckBox, "TEST CAMERA + HUD in TEST SUITE / POSETEST: a camera that goes to the new spawns and orbits (J/L, I/K, U/O, P auto, C off), and a panel with what the test does and each ragdoll's state", category: "Ragdoll")]
 	protected bool m_bTestCam;
 
 	[Attribute("", UIWidgets.EditBox, "NET TEST / PLAYBACK: the test folder under $profile:ARAG_Tests/ (empty: NET TEST writes <net file name>, PLAYBACK plays 'latest' = the last enf_test.py run)", category: "Ragdoll")]
