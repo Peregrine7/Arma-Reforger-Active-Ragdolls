@@ -13,8 +13,10 @@ Outputs: ARAG_JitterLab/mocap_library.json, <vault>/media/mocap/<clip>.gif, <vau
 import json
 import os
 import sys
+import time
 import numpy as np
 
+import clip_sets as cs
 import fs_joints as fj
 import fs_track as ft
 
@@ -105,7 +107,7 @@ def measure(name):
         'turn_deg': round(float(dyaw[-1] - dyaw[0]), 1),
         'pelvis_mean': round(float(c.root_p[:, 1].mean()), 2), 'pelvis_min': round(float(c.root_p[:, 1].min()), 2),
         'past_range_deg': past,
-        'in_training': name in ft.CLIPS,
+        'sets': cs.sets_of(name),
     }
 
 
@@ -176,20 +178,22 @@ def page(rows):
             return '-'
         top = sorted(p.items(), key=lambda kv: -kv[1])[:2]
         return ', '.join(f'{k} {v:.0f}' for k, v in top)
-    lines = ['---', 'cssclasses:', '  - full-width', '---', 'Date: 2026-12-03', 'Title: Mocap Library', 'Tags: #active-ragdoll #training #mocap', '',
+    lines = ['---', 'cssclasses:', '  - full-width', '---', 'Date: ' + time.strftime('%Y-%m-%d'), 'Title: Mocap Library', 'Tags: #active-ragdoll #training #mocap', '',
              '# Mocap Library', '', 'Back to [[Neural Net MOC]] · [[Training Plan]]', '',
              'Every clip recorded from the game (`ARAG_JitterLab/mocap/`), drawn as stick figures (side, front, top).', '',
              '- **Velocities:** in his own facing frame (his chest; the game turns the hips into a sidestep), the mean over the middle half, 0.25 s smoothing.',
              '- **Past range:** the worst joints beyond the joint ranges (deg). Those frames cannot be tracked exactly on our body.',
-             '- **Gaps:** no rifle clips at all (most soldiers in game carry one, 3.5-5.5 kg); run back / left / right and sprint only in some variants; no reaction clips (flinch, grab).',
+             '- **Names:** every clip says what he holds: `__unarmed`, `__pistol` (1.1 kg), `__rifle` (4.0 kg).',
+             '- **Training sets** (`clip_sets.py`): ' + ' · '.join(f'**{k}** {len(v)} clips' for k, v in cs.SETS.items()) + '. The set column says which.',
+             '- **Gaps:** run back / left / right only unarmed; no reaction clips (flinch, grab).',
              '- **Known bad:** the jump clips swing the right arm ~120 deg past its range; leave them out of training.',
              '- Regenerate: `python mocap_library.py` (GIFs + numbers + this page).', '',
-             '| clip | gif | s | weapon | crouched | fwd m/s | right m/s | peak m/s | turn ° | pelvis m | past range | trained |',
+             '| clip | gif | s | weapon | crouched | fwd m/s | right m/s | peak m/s | turn ° | pelvis m | past range | set |',
              '|---|---|---|---|---|---|---|---|---|---|---|---|']
     for r in rows:
         wk = r['weapon'] + (f' {r["weapon_kg"]:.2f} kg' if r['weapon_kg'] else '')
         lines.append(f'| {r["clip"]} | [[{r["clip"]}.gif]] | {r["seconds"]} | {wk} | {r["crouched"]:.0%} | {r["v_fwd_mid"]} | {r["v_right_mid"]} | '
-                     f'{r["speed_peak"]} | {r["turn_deg"]:.0f} | {r["pelvis_mean"]} | {past(r)} | {"yes" if r["in_training"] else "-"} |')
+                     f'{r["speed_peak"]} | {r["turn_deg"]:.0f} | {r["pelvis_mean"]} | {past(r)} | {", ".join(r.get("sets") or []) or "-"} |')
     motions = sorted({r['motion'] for r in rows})
     have = {}
     for r in rows:

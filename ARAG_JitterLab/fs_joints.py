@@ -45,21 +45,20 @@ BAND_DEG = 10.0          # soft band inside each limit (at most a quarter of the
 # flex- is extension, abd- adduction (clavicle: depression), twist- internal rotation (spine: turn left).
 # Typical active ranges (AAOS / clinical tables), the spine and neck split over their links.
 ROM = {
-    # clinical ranges (AAOS tables), WIDENED to contain every recorded game clip + ~10 deg (mocap_library.py /
-    # 3 Dec): the game's animations twist the spine for aiming, splay the hips and fold the ankles in deep crouches,
-    # and twist the clavicle bone a lot (meaningless for our capsule) - we train on the game's own motion
-    'spineLow': (-15, 30, -15, 15, -45, 45),
-    'spineHigh': (-10, 45, -30, 30, -30, 30),
-    'chest': (-15, 25, -20, 20, -35, 35),
-    'neck': (-50, 35, -25, 25, -40, 40),
-    'head': (-25, 20, -15, 15, -60, 60),
-    'clavicle': (-25, 25, -15, 30, -110, 110),
-    'upperArm': (-90, 170, -35, 160, -80, 60),
-    'thigh': (-30, 125, -45, 85, -70, 55),
+    # CLINICAL ranges, kept even where the game's clips go further (5 Dec: the clip-fitted, wider ranges of 3 Dec
+    # looked worse). Clip frames past these can't be tracked exactly; the tracker gets as close as the body allows.
+    'spineLow': (-15, 30, -15, 15, -10, 10),
+    'spineHigh': (-10, 25, -12, 12, -15, 15),
+    'chest': (-10, 20, -10, 10, -15, 15),
+    'neck': (-30, 35, -25, 25, -40, 40),
+    'head': (-25, 20, -15, 15, -30, 30),
+    'clavicle': (-15, 15, -10, 30, -5, 5),
+    'upperArm': (-50, 170, -35, 160, -80, 60),
+    'thigh': (-20, 120, -25, 45, -35, 45),
     'foreArm': (0, 145),      # elbow: straight .. bent
     'hand': (-60, 60),        # wrist: its one axis is the elbow's (the model's) - + swings the hand forward
-    'shin': (0, 150),         # knee: straight .. bent
-    'foot': (-50, 65),        # ankle: plantarflexion (toes down) .. dorsiflexion (toes up; deep crouches)
+    'shin': (0, 140),         # knee: straight .. bent
+    'foot': (-50, 20),        # ankle: plantarflexion (toes down) .. dorsiflexion (toes up)
 }
 
 
@@ -198,6 +197,58 @@ def ball_angles(q, j):
     s = cr / max(np.linalg.norm(cr), 1e-12) * np.arctan2(np.linalg.norm(cr), j.n @ d)
     tw = 2 * np.arctan2(q[1:] @ j.c, q[0])
     return s @ j.af, s @ j.aa, j.tsign * tw
+
+
+def _qmul(a, b):
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return np.array([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+                     w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2])
+
+
+def clamp_ball(q, j, band=0.0):
+    """q moved into the joint's range (band > 0: that far inside it, into the soft band's start): the swing back
+    to the cone's edge about its own swing axis, then the twist into its range (which leaves the swing alone)"""
+    q = np.asarray(q, float) / np.linalg.norm(q)
+    if q[0] < 0:
+        q = -q
+    fmin, fmax, amin, amax, tmin, tmax = j.rng
+    d = qrot(q) @ j.c
+    cr = np.cross(j.n, d)
+    sn = np.linalg.norm(cr)
+    if sn > 1e-9:
+        ang = np.arctan2(sn, j.n @ d)
+        u = cr / sn
+        f, a = ang * (u @ j.af), ang * (u @ j.aa)
+        F = fmax if f > 0 else -fmin
+        A = amax if a > 0 else -amin
+        r = np.sqrt((f / max(F, 1e-3)) ** 2 + (a / max(A, 1e-3)) ** 2)
+        if r > 1e-9:
+            rlim = ang / r
+            edge = rlim - min(band, 0.25 * rlim)
+            if ang > edge:
+                th = edge - ang                                 # rotate d back toward neutral, about u
+                q = _qmul(np.array([np.cos(th / 2), *(np.sin(th / 2) * u)]), q)
+                q /= np.linalg.norm(q)
+                if q[0] < 0:
+                    q = -q
+    raw = 2 * np.arctan2(q[1:] @ j.c, q[0])
+    bt = min(band, 0.25 * (tmax - tmin))
+    tw = j.tsign * raw
+    twc = min(max(tw, tmin + bt), tmax - bt)
+    if twc != tw:
+        t = np.array([np.cos(raw / 2), *(np.sin(raw / 2) * j.c)])
+        sw = _qmul(q, t * np.array([1, -1, -1, -1]))             # q = swing x twist (twist about c)
+        nr = j.tsign * twc
+        q = _qmul(sw, np.array([np.cos(nr / 2), *(np.sin(nr / 2) * j.c)]))
+        q /= np.linalg.norm(q)
+    return q
+
+
+def clamp_hinge(a, j, band=0.0):
+    """a hinge angle moved into its range (band > 0: that far inside it)"""
+    b = min(band, 0.25 * (j.hi - j.lo))
+    return float(min(max(a, j.lo + b), j.hi - b))
 
 
 def soft_stop(x, band, k_soft, k_hard):

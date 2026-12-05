@@ -11,6 +11,7 @@ from numba import njit
 
 G = 9.81
 DEPEN_SPEED = 1.5      # m/s (fs_ref.DEPEN_SPEED, ARAG_FsRagdoll.s_fDepenSpeed)
+V_STICK = 0.05         # m/s: a slipping contact slower than this sticks again (fs_ref.V_STICK)
 
 
 @njit(cache=True)
@@ -294,25 +295,42 @@ def step(par, jtype, nd, axis, tree, rr, I6, com, Ic, mass, jd, lim_on, lim_lo, 
             d = min(d, DEPEN_SPEED * (h + cn / kn))     # depenetration cap (fs_ref / the game)
             vl = v[i, 3:] + cross(v[i, :3], rc)
             vw = Ri @ vl
+            vn = vw[0] * gn[0] + vw[1] * gn[1] + vw[2] * gn[2]
+            vt = vw - gn * vn
+            vtn = np.sqrt(vt[0] * vt[0] + vt[1] * vt[1] + vt[2] * vt[2])
+            fn0 = kn * (d - h * vn) - cn * vn
+            # FRICTION, stick / slip (fs_ref): anc[s] = anchor xyz, slipping (0/1), last solved normal force
             if not has[s]:
                 anc[s, 0] = pw[0]
                 anc[s, 1] = pw[1]
                 anc[s, 2] = pw[2]
+                anc[s, 3] = 1.0 if vtn > V_STICK else 0.0
+                anc[s, 4] = max(fn0, 0.0)
                 has[s] = True
-            sr0 = pw[0] - anc[s, 0]
-            sr1 = pw[1] - anc[s, 1]
-            sr2 = pw[2] - anc[s, 2]
-            sdn = sr0 * gn[0] + sr1 * gn[1] + sr2 * gn[2]
-            sv = np.array([sr0 - gn[0] * sdn, sr1 - gn[1] * sdn, sr2 - gn[2] * sdn])
-            vn = vw[0] * gn[0] + vw[1] * gn[1] + vw[2] * gn[2]
-            vt = vw - gn * vn
-            fn0 = kn * (d - h * vn) - cn * vn
-            ft0 = (sv + vt * h) * (-kt) - vt * ct
-            dm = mn - mt
-            F0 = gn * fn0 + ft0 + np.array([0.0, mt * G, 0.0]) + gn * (dm * gn[1] * G)
+            if anc[s, 3] > 0.5 and vtn < V_STICK:
+                anc[s, 3] = 0.0
+                anc[s, 0] = pw[0]
+                anc[s, 1] = pw[1]
+                anc[s, 2] = pw[2]
+            mtc = mt
+            if anc[s, 3] < 0.5:
+                sr0 = pw[0] - anc[s, 0]
+                sr1 = pw[1] - anc[s, 1]
+                sr2 = pw[2] - anc[s, 2]
+                sdn = sr0 * gn[0] + sr1 * gn[1] + sr2 * gn[2]
+                sv = np.array([sr0 - gn[0] * sdn, sr1 - gn[1] * sdn, sr2 - gn[2] * sdn])
+                ft0 = (sv + vt * h) * (-kt) - vt * ct
+                if vtn > V_STICK and np.sqrt(ft0[0] * ft0[0] + ft0[1] * ft0[1] + ft0[2] * ft0[2]) > mu * anc[s, 4]:
+                    anc[s, 3] = 1.0
+            if anc[s, 3] > 0.5:
+                cs = mu * anc[s, 4] / vtn
+                mtc = h * cs
+                ft0 = vt * (-cs)
+            dm = mn - mtc
+            F0 = gn * fn0 + ft0 + np.array([0.0, mtc * G, 0.0]) + gn * (dm * gn[1] * G)
             Kw = np.zeros((3, 3))
             for a_ in range(3):
-                Kw[a_, a_] = mt
+                Kw[a_, a_] = mtc
                 for b_ in range(3):
                     Kw[a_, b_] += dm * gn[a_] * gn[b_]
             Kl = Ri.T @ Kw @ Ri
@@ -497,12 +515,14 @@ def step(par, jtype, nd, axis, tree, rr, I6, com, Ic, mass, jd, lim_on, lim_lo, 
         if fnn <= 0:
             has[s] = False
             continue
+        anc[s, 4] = fnn
         ftv = F - cnn * fnn
         ftn = np.sqrt(ftv[0] * ftv[0] + ftv[1] * ftv[1] + ftv[2] * ftv[2])
-        if ftn > mu * fnn:
-            # slide: the anchor moves (in the ground plane) so the spring holds only mu x the normal force
+        if ftn > mu * fnn and anc[s, 3] < 0.5:
+            # held more than mu x the normal force: slips from the next step
+            anc[s, 3] = 1.0
             pw = P[i] + R[i] @ rc
-            s2r = pw - anc[s]
+            s2r = pw - anc[s, :3]
             s2 = s2r - cnn * (s2r[0] * cnn[0] + s2r[1] * cnn[1] + s2r[2] * cnn[2])
             sl2 = np.sqrt(s2[0] * s2[0] + s2[1] * s2[1] + s2[2] * s2[2])
             if sl2 > 1e-9:
@@ -584,7 +604,7 @@ class NbSim:
         self.s_count = np.array(counts, np.int64)
         self.sph_p = np.array(sp, float)
         self.sph_r = np.array(sr, float)
-        self.anc = np.zeros((len(sr), 3))
+        self.anc = np.zeros((len(sr), 5))       # anchor xyz, slipping, last normal force
         self.has = np.zeros(len(sr), np.bool_)
         pr = ref.pairs
         self.pa_l = np.array([p[0] for p in pr], np.int64)

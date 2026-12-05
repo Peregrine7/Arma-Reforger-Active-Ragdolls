@@ -7,7 +7,10 @@ port will run, testable here without a recompile.
 * Joint drives: IMPLICIT PD inside the ABA (D' = D + h Kd + h^2 Kp) - stable at any gain.
 * Ground: IMPLICIT spring-damper contact folded into the touching link's articulated inertia (stable at any
   stiffness, O(n), no extra passes), on four spheres per foot against a plane a few mm ABOVE the real ground.
-  Friction: a tangential anchor spring (sticks without creep), capped at mu x normal force (then slides).
+  Friction: STICK / SLIP per contact sphere (Coulomb). Stick: a tangential anchor spring-damper (no creep);
+  when the solved friction force passes mu x normal force the contact SLIPS: no spring, an implicit drag sized
+  to mu x the last normal force at the current slip speed (never more than Coulomb), back to stick below
+  V_STICK. A contact that lands with a sideways speed starts slipping.
 * dtype float32 by default (Enforce floats are 32-bit).
 
 Frames: world y up, x right, z forward. Every link frame is world-aligned in the rest pose, origin at its joint.
@@ -16,6 +19,7 @@ import numpy as np
 
 G = 9.81
 DEPEN_SPEED = 1.5      # m/s: a sphere starting inside the ground is pushed out no faster (game: s_fDepenSpeed)
+V_STICK = 0.05         # m/s: a slipping contact slower than this sticks again (game: V_STICK)
 
 
 def skew(v):
@@ -230,6 +234,8 @@ class Sim:
                 self.qd.append(np.zeros(1, dtype=dt))
         self.qt = [None if l.jtype == 'free' else (np.array([1, 0, 0, 0], dtype=dt) if l.jtype == 'ball' else dt(0)) for l in links]
         self.anchor = {}          # (link, contact index) -> world anchor point
+        self.slip = {}            # (link, contact index) -> slipping (Coulomb drag, no anchor spring)
+        self.fns = {}             # (link, contact index) -> last solved normal force (N)
         self.ext = [np.zeros(6, dtype=dt) for _ in links]   # extra world force at the link COM (push tests)
         self.log_contact = []
         # SELF-COLLISION sphere pairs: bodies not joined to each other, minus sphere pairs already touching at rest
@@ -324,23 +330,38 @@ class Sim:
                 key = (i, ci)
                 if d <= 0:
                     self.anchor.pop(key, None)
+                    self.slip.pop(key, None)
                     continue
                 # DEPENETRATION cap (as the game: ARAG_FsRagdoll.DepenCap): pushed out no faster than DEPEN_SPEED
                 d = min(d, dt(DEPEN_SPEED * (h + self.c_n / self.k_n)))
                 w = v[i][:3]
                 vl = v[i][3:] + np.cross(w, rc)              # point velocity, link coords
                 vw = R[i] @ vl
-                if key not in self.anchor:
-                    self.anchor[key] = np.array([pw[0], 0, pw[2]], dtype=dt)
-                s = pw - self.anchor[key]
-                s[1] = 0
                 vn = vw[1]
                 vt = vw.copy()
                 vt[1] = 0
+                vtn = float(np.linalg.norm(vt))
                 mn = h * h * self.k_n + h * self.c_n
                 mt = h * h * self.k_t + h * self.c_t
                 Fn0 = self.k_n * (d - h * vn) - self.c_n * vn
-                Ft0 = -self.k_t * (s + h * vt) - self.c_t * vt
+                if key not in self.anchor:
+                    self.anchor[key] = np.array([pw[0], 0, pw[2]], dtype=dt)
+                    self.slip[key] = vtn > V_STICK              # landing with a sideways speed: slips
+                    self.fns[key] = max(float(Fn0), 0.0)
+                if self.slip[key] and vtn < V_STICK:
+                    self.slip[key] = False                      # slowed down: sticks again, here
+                    self.anchor[key] = np.array([pw[0], 0, pw[2]], dtype=dt)
+                if not self.slip[key]:
+                    s = pw - self.anchor[key]
+                    s[1] = 0
+                    Ft0 = -self.k_t * (s + h * vt) - self.c_t * vt
+                    if vtn > V_STICK and np.linalg.norm(Ft0) > self.mu * self.fns[key]:
+                        self.slip[key] = True               # would hold more than Coulomb allows: slips now
+                if self.slip[key]:
+                    # Coulomb: drag mu x normal force at this slip speed, implicit (it eases off as it slows)
+                    cs = dt(self.mu * self.fns[key] / vtn)
+                    mt = h * cs
+                    Ft0 = -cs * vt
                 F0 = Ft0.copy()
                 F0[1] = Fn0
                 Kw = np.diag(np.array([mt, mn, mt], dtype=dt))
@@ -482,11 +503,13 @@ class Sim:
             fn = F[1]
             if fn <= 0:
                 self.anchor.pop(key, None)
+                self.slip.pop(key, None)
                 continue
+            self.fns[key] = float(fn)
             ft = np.array([F[0], 0, F[2]], dtype=dt)
             ftn = np.linalg.norm(ft)
-            if ftn > self.mu * fn:
-                # slide: move the anchor so the spring only holds mu x normal force
+            if ftn > self.mu * fn and not self.slip[key]:
+                self.slip[key] = True       # held more than mu x normal force: slips from the next step
                 pw = P[i] + R[i] @ rc
                 s = pw - self.anchor[key]
                 s[1] = 0

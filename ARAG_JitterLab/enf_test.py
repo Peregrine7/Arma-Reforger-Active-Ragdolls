@@ -207,7 +207,7 @@ class TrainingPaused:
 
     def __enter__(self):
         # every run: the generalist (amp) and the specialists (amp_walk, amp_crouch, ...)
-        runs = [d for d in os.listdir(HERE) if d.startswith('amp') and os.path.exists(os.path.join(HERE, d, 'latest.pt'))]
+        runs = [d for d in os.listdir(HERE) if d.startswith(('amp', 'track_')) and os.path.exists(os.path.join(HERE, d, 'latest.pt'))]
         self.mine = []
         for d in runs:
             flag = os.path.join(HERE, d, 'PAUSE')

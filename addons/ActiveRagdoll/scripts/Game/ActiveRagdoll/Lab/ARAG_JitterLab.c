@@ -17,7 +17,7 @@
 class ARAG_JitterLab
 {
 	static const string DIR = "$profile:ARAG_JitterLab/";
-	static const int API = 12;	//!< bumped with lab / test changes: enf_test.py waits for a build at least this new
+	static const int API = 13;	//!< bumped with lab / test changes: enf_test.py waits for a build at least this new
 	static const int IDLE = 0;
 	static const int SPAWNED = 1;
 	static const int TAKING_OVER = 2;
@@ -609,6 +609,8 @@ class ARAG_JitterLab
 			return;
 		int motion = JobF("motion", 0);
 		float sp = JobF("speed", 1);
+		if (JobF("rt0", -1) >= 0)
+			sp = McRamp(t);
 		vector dir = vector.Zero;
 		if (motion == 1)
 			dir = vector.Forward;
@@ -684,6 +686,28 @@ class ARAG_JitterLab
 			cc.SetMovement(0, vector.Zero);
 	}
 
+	//! MOCAP SPEED RAMP: the movement speed (1 walk, 2 run, 3 sprint) piecewise linear through the knots
+	//! (rt0, rv0) .. (rt5, rv5), seconds and speeds; held before the first knot and after the last
+	protected float McRamp(float t)
+	{
+		float t0 = JobF("rt0", 0);
+		float v0 = JobF("rv0", 1);
+		if (t <= t0)
+			return v0;
+		for (int k = 1; k < 6; k++)
+		{
+			float tk = JobF("rt" + k.ToString(), -1);
+			if (tk < 0)
+				break;
+			float vk = JobF("rv" + k.ToString(), v0);
+			if (t < tk)
+				return v0 + (vk - v0) * (t - t0) / Math.Max(tk - t0, 0.001);
+			t0 = tk;
+			v0 = vk;
+		}
+		return v0;
+	}
+
 	protected void UpdateMocap(float dt)
 	{
 		if (!m_Soldier)
@@ -751,7 +775,7 @@ class ARAG_JitterLab
 				else
 					h += string.Format(",%1.a", l.m_sName);
 			}
-			m_FsFile.Write(h + ",ghost.speed,ghost.stance\n");
+			m_FsFile.Write(h + ",ghost.speed,ghost.stance,ghost.px,ghost.pz,ghost.yaw\n");
 			m_iFsSteps = 0;
 			m_fFsAcc = 0;
 			m_bMcBuilt = true;
@@ -791,7 +815,14 @@ class ARAG_JitterLab
 				else if (cst == ECharacterStance.PRONE)
 					gst = 2;
 			}
-			m_FsFile.Write(row + string.Format(",%1,%2", gs, gst) + "\n");
+			// the CHARACTER (the game's own soldier, not a body part): his origin relative to the start and his forward
+			// as a world yaw (atan2(x, z), the facing frame's convention)
+			vector gm[4];
+			m_Soldier.GetWorldTransform(gm);
+			vector go = gm[3] - m_vMcStart;
+			vector gf = gm[2];
+			float gyaw = Math.Atan2(gf[0], gf[2]);
+			m_FsFile.Write(row + string.Format(",%1,%2,%3,%4,%5", gs, gst, go[0], go[2], gyaw) + "\n");
 			if (m_iFsSteps == 0 && JobF("make_ref", 0) > 0.5)
 				m_McRag.SaveFsRef(ARAG_RagdollEntity.FS_REF);
 			m_iFsSteps++;

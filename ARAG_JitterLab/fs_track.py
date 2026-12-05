@@ -18,6 +18,7 @@ import pandas as pd
 from multiprocessing import Pool
 
 import fs_ref as fs
+import fs_joints as fj
 
 H = 1 / 60
 CLIPS = {'idle': 1.0, 'walk_fwd': 2.0, 'walk_back': 1.5, 'side_left': 1.5, 'side_right': 1.5,
@@ -27,8 +28,8 @@ CLIPS = {'idle': 1.0, 'walk_fwd': 2.0, 'walk_back': 1.5, 'side_left': 1.5, 'side
          **{f'crouch_stop_{d}': 1.5 for d in ('fwd', 'back', 'left', 'right')},
          **{f'walk_stop_{d}': 1.5 for d in ('back', 'left', 'right')},
          **{f'run_{d}': 1.5 for d in ('fwd', 'back', 'left', 'right')}, 'sprint_fwd': 1.0}
-# WEAPON variants (the same motion, unarmed / with a pistol): same weight as the rifle clip
-CLIPS.update({f'{k}__{w}': v for k, v in list(CLIPS.items()) for w in ('unarmed', 'pistol')})
+# every clip is recorded per weapon: <motion>__unarmed / __pistol / __rifle, same weight per motion
+CLIPS.update({f'{k}__{w}': v for k, v in list(CLIPS.items()) for w in ('unarmed', 'pistol', 'rifle')})
 # only the clips recorded so far (mocap/<name>.csv)
 CLIPS = {k: v for k, v in CLIPS.items() if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mocap', k + '.csv'))}
 GROUPS = {'legL': ('thighL', 'shinL', 'footL'), 'legR': ('thighR', 'shinR', 'footR'),
@@ -103,7 +104,9 @@ def facing_rows(R_link, f_loc):
 class Clip:
     """one recorded clip on its own model: reference joint values, velocities, link world poses (FK)"""
 
-    def __init__(self, name):
+    def __init__(self, name, clamp=None):
+        """clamp: the anatomical joints (fs_joints.compute of the training model) to move every pose into the
+        clinical ranges (the teacher: a spawn or a target past a limit is unreachable); None = as recorded"""
         self.name = name
         self.links, self.skin = fs.load_model(f'mocap/{name}_model.txt')
         df = pd.read_csv(f'mocap/{name}.csv')
@@ -114,6 +117,11 @@ class Clip:
         self.root_p = df[['root.px', 'root.py', 'root.pz']].to_numpy(np.float64)
         # the game's stance each frame (0 stand, 1 crouch, 2 prone; clips before the column: standing)
         self.stance = (df['ghost.stance'].to_numpy(np.float64) == 1).astype(np.float64) if 'ghost.stance' in df else np.zeros(len(df))
+        # the CHARACTER (the game's soldier entity, recorder API 13): origin x / z relative to the start and forward as a
+        # world yaw (atan2(x, z)); None for clips recorded before
+        has_g = 'ghost.yaw' in df
+        self.ghost_p = df[['ghost.px', 'ghost.pz']].to_numpy(np.float64) if has_g else None
+        self.ghost_yaw = df['ghost.yaw'].to_numpy(np.float64) if has_g else None
         self.jq = {}
         for i in self.joints:
             l = L[i]
@@ -125,6 +133,26 @@ class Clip:
                 self.jq[i] = q
             else:
                 self.jq[i] = df[f'{l.name}.a'].to_numpy(np.float64)
+        if clamp is not None:
+            self.clamped = {}               # link name -> share of frames moved
+            for i in self.joints:
+                j = clamp[i]
+                if j is None:
+                    continue
+                if L[i].jtype == 'ball':
+                    q0 = self.jq[i]
+                    q1 = np.array([fj.clamp_ball(qq, j) for qq in q0])
+                    for k in range(1, len(q1)):
+                        if np.dot(q1[k], q1[k - 1]) < 0:
+                            q1[k] = -q1[k]
+                    qn = q0 / np.linalg.norm(q0, axis=1, keepdims=True)
+                    moved = 2 * np.arccos(np.clip(np.abs(np.sum(qn * q1, 1)), 0, 1)) > np.radians(0.1)
+                else:
+                    q1 = np.array([fj.clamp_hinge(a, j) for a in self.jq[i]])
+                    moved = np.abs(q1 - self.jq[i]) > np.radians(0.1)
+                if moved.any():
+                    self.clamped[L[i].name] = float(moved.mean())
+                self.jq[i] = q1
         # velocities (forward difference, child frame for balls)
         self.jv = {}
         for i in self.joints:

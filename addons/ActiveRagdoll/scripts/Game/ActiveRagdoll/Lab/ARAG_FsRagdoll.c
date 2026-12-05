@@ -6,8 +6,8 @@
 //! hips), 1-DOF hinges about Right (elbows, wrists, knees, ankles). Joints exact by construction.
 //! Joint drives, limits and base damping are IMPLICIT inside the ABA (stable at any gain). Ground contact is an
 //! IMPLICIT spring-damper folded into the touching link's articulated inertia, on spheres (four per foot, a few
-//! along every other body) against our plane a few mm ABOVE the real ground; friction = an anchored tangential
-//! spring capped at mu x the normal force.
+//! along every other body) against our plane a few mm ABOVE the real ground; friction = Coulomb stick / slip per
+//! sphere: an anchored tangential spring while it sticks, an implicit drag of mu x the normal force while it slips.
 //!
 //! Maths on native vectors: spatial vectors as (angular, linear) pairs, 3x3 matrices as three ROW vectors,
 //! spatial inertias as blocks [[A, B], [B^T, C]], transforms as (E, r): E rotates parent coords into child coords,
@@ -53,6 +53,8 @@ class ARAG_FsLink
 	ref array<vector> m_aAnchor = {};	//!< friction anchor per sphere (world)
 	ref array<vector> m_aNrm = {};		//!< ground normal under each touching sphere (this step)
 	ref array<bool> m_aHas = {};
+	ref array<bool> m_aSlip = {};		//!< friction: slipping (Coulomb drag, no anchor spring)
+	ref array<float> m_aFns = {};		//!< friction: last solved normal force (N)
 	vector m_vBc;			//!< bounding sphere of its contact spheres (link coords) - self-collision broadphase
 	// WORLD OBJECTS (ARAG_FsWorld fills these once a frame): per contact sphere, a contact plane against an
 	// entity (walls, floors, vehicles, props) - a point on its surface, its normal and its velocity (moving objects)
@@ -62,6 +64,8 @@ class ARAG_FsLink
 	ref array<vector> m_aWv = {};
 	ref array<vector> m_aWAnc = {};		//!< friction anchor on the object (moves with it)
 	ref array<bool> m_aWHas = {};
+	ref array<bool> m_aWSlip = {};
+	ref array<float> m_aWFns = {};
 	ref array<vector> m_aWJ = {};		//!< impulse we put on the object this frame (world, N s) - handed back to it
 	// EXTERNAL forces (world): persistent (water, re-set every frame) and one-step (hits: impulse / h)
 	vector m_vExtF;			//!< at the centre of mass
@@ -118,6 +122,7 @@ class ARAG_FsContact
 class ARAG_FsRagdoll
 {
 	static const float G = 9.81;
+	static const float V_STICK = 0.05;	//!< m/s: a slipping contact slower than this sticks again (fs_ref.V_STICK)
 
 	ref array<ref ARAG_FsLink> m_aL = {};
 	protected ref array<ref ARAG_FsContact> m_aCon = {};
@@ -491,6 +496,8 @@ class ARAG_FsRagdoll
 		l.m_aAnchor.Insert(vector.Zero);
 		l.m_aNrm.Insert(vector.Up);
 		l.m_aHas.Insert(false);
+		l.m_aSlip.Insert(false);
+		l.m_aFns.Insert(0);
 	}
 
 	//! a stop x rad into its soft band (the limit at x = band): torque magnitude and stiffness (fs_joints.soft_stop)
@@ -945,6 +952,8 @@ class ARAG_FsRagdoll
 			l.m_aWv.Insert(vector.Zero);
 			l.m_aWAnc.Insert(vector.Zero);
 			l.m_aWHas.Insert(false);
+			l.m_aWSlip.Insert(false);
+			l.m_aWFns.Insert(0);
 			l.m_aWJ.Insert(vector.Zero);
 		}
 	}
@@ -1356,26 +1365,51 @@ class ARAG_FsRagdoll
 				l.m_aNrm[ci] = gn;
 				vector vl = l.m_vVl + Cr(l.m_vVw, rc);
 				vector vw = MV(l.m_R, vl);
+				float vn = vector.Dot(vw, gn);
+				vector vt = vw - gn * vn;
+				float vtn = vt.Length();
+				float fn0 = m_fKn * (d - h * vn) - m_fCn * vn;
+				// FRICTION, stick / slip (Coulomb; fs_ref). Stick: anchored spring-damper. Slip: no spring, an implicit
+				// drag of mu x the last normal force at this slip speed; sticks again below V_STICK. A contact that
+				// lands with a sideways speed starts slipping.
 				if (!l.m_aHas[ci])
 				{
 					l.m_aAnchor[ci] = pw;
 					l.m_aHas[ci] = true;
+					l.m_aSlip[ci] = vtn > V_STICK;
+					l.m_aFns[ci] = Math.Max(fn0, 0);
 				}
-				vector sraw = pw - l.m_aAnchor[ci];
-				vector sv = sraw - gn * vector.Dot(sraw, gn);
-				float vn = vector.Dot(vw, gn);
-				vector vt = vw - gn * vn;
-				float fn0 = m_fKn * (d - h * vn) - m_fCn * vn;
-				vector ft0 = (sv + vt * h) * -m_fKt - vt * m_fCt;
-				float dm = mn - mt;
+				if (l.m_aSlip[ci] && vtn < V_STICK)
+				{
+					l.m_aSlip[ci] = false;
+					l.m_aAnchor[ci] = pw;
+				}
+				float mtc = mt;
+				vector ft0;
+				if (!l.m_aSlip[ci])
+				{
+					vector sraw = pw - l.m_aAnchor[ci];
+					vector sv = sraw - gn * vector.Dot(sraw, gn);
+					ft0 = (sv + vt * h) * -m_fKt - vt * m_fCt;
+					// would hold more than Coulomb allows while moving: slips now
+					if (vtn > V_STICK && ft0.Length() > m_fMu * l.m_aFns[ci])
+						l.m_aSlip[ci] = true;
+				}
+				if (l.m_aSlip[ci])
+				{
+					float cs = m_fMu * l.m_aFns[ci] / vtn;
+					mtc = h * cs;
+					ft0 = vt * -cs;
+				}
+				float dm = mn - mtc;
 				// + Kw * g_up: undo the fake +g base acceleration (the gravity trick); Kw = mt I + dm n n^T
-				vector f0 = gn * fn0 + ft0 + Vector(0, mt * G, 0) + gn * (dm * gn[1] * G);
+				vector f0 = gn * fn0 + ft0 + Vector(0, mtc * G, 0) + gn * (dm * gn[1] * G);
 				// implicit part: an anisotropic 'mass' K = mt I + dm n n^T at rc, into the articulated inertia
 				nL = MtV(l.m_R, gn);
 				vector K[3];
-				K[0] = Vector(mt, 0, 0) + nL * (dm * nL[0]);
-				K[1] = Vector(0, mt, 0) + nL * (dm * nL[1]);
-				K[2] = Vector(0, 0, mt) + nL * (dm * nL[2]);
+				K[0] = Vector(mtc, 0, 0) + nL * (dm * nL[0]);
+				K[1] = Vector(0, mtc, 0) + nL * (dm * nL[1]);
+				K[2] = Vector(0, 0, mtc) + nL * (dm * nL[2]);
 				vector rx[3];
 				Skew(rc, rx);
 				vector rk[3];
@@ -1399,7 +1433,7 @@ class ARAG_FsRagdoll
 				con.m_iSphere = ci;
 				con.m_vRc = rc;
 				con.m_fMn = mn;
-				con.m_fMt = mt;
+				con.m_fMt = mtc;
 				con.m_vF0 = f0;
 				con.m_vN = gn;
 				m_aCon.Insert(con);
@@ -1426,28 +1460,50 @@ class ARAG_FsRagdoll
 					}
 					dw = Math.Min(dw, DepenCap(WORLD_K * m_fKn, WORLD_C * m_fCn, h));
 					vector vrel = MV(l.m_R, l.m_vVl + Cr(l.m_vVw, rcw)) - wv;
+					float vnw = vector.Dot(vrel, wn);
+					vector vtw = vrel - wn * vnw;
+					float vtnw = vtw.Length();
+					vnw = Math.Clamp(vnw, -15, 15);
+					// softer and better damped than the ground (planes refreshed once a frame, mesh normals vary)
+					float fnw = Math.Clamp(WORLD_K * m_fKn * (dw - h * vnw) - WORLD_C * m_fCn * vnw, 0, 8000);
+					// friction: stick / slip as the ground's, relative to the object
 					if (!l.m_aWHas[wi])
 					{
 						l.m_aWAnc[wi] = pww;
 						l.m_aWHas[wi] = true;
+						l.m_aWSlip[wi] = vtnw > V_STICK;
+						l.m_aWFns[wi] = fnw;
 					}
 					else
 						l.m_aWAnc[wi] = l.m_aWAnc[wi] + wv * h;
-					vector swr = pww - l.m_aWAnc[wi];
-					vector svw = swr - wn * vector.Dot(swr, wn);
-					float vnw = vector.Dot(vrel, wn);
-					vector vtw = vrel - wn * vnw;
-					vnw = Math.Clamp(vnw, -15, 15);
-					// softer and better damped than the ground (planes refreshed once a frame, mesh normals vary)
-					float fnw = Math.Clamp(WORLD_K * m_fKn * (dw - h * vnw) - WORLD_C * m_fCn * vnw, 0, 8000);
-					vector ftw = (svw + vtw * h) * -(WORLD_K * m_fKt) - vtw * (WORLD_C * m_fCt);
-					float dmw = mnw - mtw;
-					vector f0w = wn * fnw + ftw + Vector(0, mtw * G, 0) + wn * (dmw * wn[1] * G);
+					if (l.m_aWSlip[wi] && vtnw < V_STICK)
+					{
+						l.m_aWSlip[wi] = false;
+						l.m_aWAnc[wi] = pww;
+					}
+					float mtwc = mtw;
+					vector ftw;
+					if (!l.m_aWSlip[wi])
+					{
+						vector swr = pww - l.m_aWAnc[wi];
+						vector svw = swr - wn * vector.Dot(swr, wn);
+						ftw = (svw + vtw * h) * -(WORLD_K * m_fKt) - vtw * (WORLD_C * m_fCt);
+						if (vtnw > V_STICK && ftw.Length() > m_fMu * l.m_aWFns[wi])
+							l.m_aWSlip[wi] = true;
+					}
+					if (l.m_aWSlip[wi])
+					{
+						float csw = m_fMu * l.m_aWFns[wi] / vtnw;
+						mtwc = h * csw;
+						ftw = vtw * -csw;
+					}
+					float dmw = mnw - mtwc;
+					vector f0w = wn * fnw + ftw + Vector(0, mtwc * G, 0) + wn * (dmw * wn[1] * G);
 					vector nLw = MtV(l.m_R, wn);
 					vector Kw[3];
-					Kw[0] = Vector(mtw, 0, 0) + nLw * (dmw * nLw[0]);
-					Kw[1] = Vector(0, mtw, 0) + nLw * (dmw * nLw[1]);
-					Kw[2] = Vector(0, 0, mtw) + nLw * (dmw * nLw[2]);
+					Kw[0] = Vector(mtwc, 0, 0) + nLw * (dmw * nLw[0]);
+					Kw[1] = Vector(0, mtwc, 0) + nLw * (dmw * nLw[1]);
+					Kw[2] = Vector(0, 0, mtwc) + nLw * (dmw * nLw[2]);
 					vector rxw[3];
 					Skew(rcw, rxw);
 					vector rkw[3];
@@ -1468,7 +1524,7 @@ class ARAG_FsRagdoll
 					cw.m_iSphere = wi;
 					cw.m_vRc = rcw;
 					cw.m_fMn = mnw;
-					cw.m_fMt = mtw;
+					cw.m_fMt = mtwc;
 					cw.m_vF0 = f0w;
 					cw.m_vN = wn;
 					cw.m_bWorld = true;
@@ -1774,9 +1830,11 @@ class ARAG_FsRagdoll
 					continue;
 				}
 				lc.m_aWJ[cn.m_iSphere] = lc.m_aWJ[cn.m_iSphere] - F * h;
+				lc.m_aWFns[cn.m_iSphere] = fnn;
 				vector ftw2 = F - cnn * fnn;
-				if (ftw2.Length() > m_fMu * fnn)
+				if (ftw2.Length() > m_fMu * fnn && !lc.m_aWSlip[cn.m_iSphere])
 				{
+					lc.m_aWSlip[cn.m_iSphere] = true;
 					vector pw3 = lc.m_vP + MV(lc.m_R, cn.m_vRc);
 					vector s3r = pw3 - lc.m_aWAnc[cn.m_iSphere];
 					vector s3 = s3r - cnn * vector.Dot(s3r, cnn);
@@ -1791,11 +1849,13 @@ class ARAG_FsRagdoll
 				lc.m_aHas[cn.m_iSphere] = false;
 				continue;
 			}
+			lc.m_aFns[cn.m_iSphere] = fnn;
 			vector ftv = F - cnn * fnn;
 			float ftn = ftv.Length();
-			if (ftn > m_fMu * fnn)
+			if (ftn > m_fMu * fnn && !lc.m_aSlip[cn.m_iSphere])
 			{
-				// slide: move the anchor (in the ground plane) so the spring only holds mu x the normal force
+				// held more than mu x the normal force: slips from the next step
+				lc.m_aSlip[cn.m_iSphere] = true;
 				vector pw2 = lc.m_vP + MV(lc.m_R, cn.m_vRc);
 				vector s2r = pw2 - lc.m_aAnchor[cn.m_iSphere];
 				vector s2 = s2r - cnn * vector.Dot(s2r, cnn);

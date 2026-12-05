@@ -21,6 +21,7 @@ wp.init()
 
 G = 9.81
 DEPEN_SPEED = 1.5
+V_STICK = 0.05          # fs_ref.V_STICK
 mat66 = wp.spatial_matrix
 vec6 = wp.spatial_vector
 
@@ -197,7 +198,7 @@ def step_kernel(n: int, ns: int, npair: int,
                 q: wp.array2d(dtype=wp.vec4), pos: wp.array(dtype=wp.vec3), qd: wp.array2d(dtype=wp.spatial_vector),
                 kp: wp.array2d(dtype=wp.vec3), kd: wp.array2d(dtype=wp.vec3), tmax: wp.array2d(dtype=float),
                 qt: wp.array2d(dtype=wp.vec4), angt: wp.array2d(dtype=float), ext: wp.array2d(dtype=wp.vec3),
-                anc: wp.array2d(dtype=wp.vec3), has: wp.array2d(dtype=int),
+                anc: wp.array2d(dtype=wp.vec3), has: wp.array2d(dtype=int), sf: wp.array2d(dtype=wp.vec2),
                 R: wp.array2d(dtype=wp.mat33), P: wp.array2d(dtype=wp.vec3), fn: wp.array2d(dtype=float),
                 force: wp.array(dtype=wp.vec3),
                 X: wp.array2d(dtype=mat66), V: wp.array2d(dtype=wp.spatial_vector), C: wp.array2d(dtype=wp.spatial_vector),
@@ -287,18 +288,40 @@ def step_kernel(n: int, ns: int, npair: int,
             d = wp.min(d, DEPEN_SPEED * (h + cn / kn))
             vl = bot(v) + wp.cross(top(v), rc)
             vw = Ri * vl
+            vn = wp.dot(vw, gn)
+            vt = vw - gn * vn
+            vtn = wp.length(vt)
+            fn0 = kn * (d - h * vn) - cn * vn
+            # FRICTION, stick / slip (fs_ref): sf = (slipping 0/1, last solved normal force)
             if has[e, s] == 0:
                 anc[e, s] = pw
                 has[e, s] = 1
-            sr = pw - anc[e, s]
-            svv = sr - gn * wp.dot(sr, gn)
-            vn = wp.dot(vw, gn)
-            vt = vw - gn * vn
-            fn0 = kn * (d - h * vn) - cn * vn
-            ft0 = (svv + vt * h) * (-kt) - vt * ct
-            dm = mn - mt
-            F0 = gn * fn0 + ft0 + wp.vec3(0.0, mt * G, 0.0) + gn * (dm * gn[1] * G)
-            Kw = mt * wp.identity(n=3, dtype=float) + dm * wp.outer(gn, gn)
+                slp0 = float(0.0)
+                if vtn > V_STICK:
+                    slp0 = 1.0
+                sf[e, s] = wp.vec2(slp0, wp.max(fn0, 0.0))
+            sfs = sf[e, s]
+            if sfs[0] > 0.5 and vtn < V_STICK:
+                sfs = wp.vec2(0.0, sfs[1])
+                sf[e, s] = sfs
+                anc[e, s] = pw
+            mtc = mt
+            ft0 = wp.vec3()
+            slp = sfs[0]
+            if slp < 0.5:
+                sr = pw - anc[e, s]
+                svv = sr - gn * wp.dot(sr, gn)
+                ft0 = (svv + vt * h) * (-kt) - vt * ct
+                if vtn > V_STICK and wp.length(ft0) > mu * sfs[1]:
+                    slp = 1.0
+                    sf[e, s] = wp.vec2(1.0, sfs[1])
+            if slp > 0.5:
+                cs = mu * sfs[1] / vtn
+                mtc = h * cs
+                ft0 = vt * (-cs)
+            dm = mn - mtc
+            F0 = gn * fn0 + ft0 + wp.vec3(0.0, mtc * G, 0.0) + gn * (dm * gn[1] * G)
+            Kw = mtc * wp.identity(n=3, dtype=float) + dm * wp.outer(gn, gn)
             Kl = wp.transpose(Ri) * Kw * Ri
             IAi = IAi + point_inertia(rc, Kl)
             fl2 = wp.transpose(Ri) * F0
@@ -564,14 +587,18 @@ def step_kernel(n: int, ns: int, npair: int,
         if fnn <= 0.0:
             has[e, s] = 0
             continue
+        sfs2 = sf[e, s]
+        slip2 = sfs2[0]
         ftv = F - cnn * fnn
-        if wp.length(ftv) > mu * fnn:
+        if wp.length(ftv) > mu * fnn and slip2 < 0.5:
+            slip2 = 1.0                  # held more than mu x the normal force: slips from the next step
             pw = P[e, i] + R[e, i] * rc
             s2r = pw - anc[e, s]
             s2 = s2r - cnn * wp.dot(s2r, cnn)
             sl2 = wp.length(s2)
             if sl2 > 1.0e-9:
                 anc[e, s] = pw - s2 * (mu * fnn / (kt * sl2))
+        sf[e, s] = wp.vec2(slip2, fnn)
     force[e] = ftot
     # INTEGRATE (semi-implicit Euler)
     for i in range(n):
@@ -668,6 +695,7 @@ class GpuSim:
         self.slope = T(N, 2)
         self.anc = T(N, ns, 3)
         self.has = torch.zeros(N, ns, dtype=torch.int32, device=tdev)
+        self.sf = T(N, ns, 2)            # friction per sphere: slipping, last normal force
         self.R = T(N, n, 3, 3)
         self.P = T(N, n, 3)
         self.fn = T(N, n)
@@ -704,7 +732,7 @@ class GpuSim:
             self._w(self.q, wp.vec4), self._w(self.pos, wp.vec3), self._w(self.qd, vec6),
             self._w(self.kp, wp.vec3), self._w(self.kd, wp.vec3), self._w(self.tmax, wp.float32),
             self._w(self.qt, wp.vec4), self._w(self.angt, wp.float32), self._w(self.ext, wp.vec3),
-            self._w(self.anc, wp.vec3), self._w(self.has, wp.int32),
+            self._w(self.anc, wp.vec3), self._w(self.has, wp.int32), self._w(self.sf, wp.vec2),
             self._w(self.R, wp.mat33), self._w(self.P, wp.vec3), self._w(self.fn, wp.float32), self._w(self.force, wp.vec3),
             sc['X'], sc['V'], sc['C'], sc['IA'], sc['PA'], sc['U'], sc['DI'], sc['UU'], sc['A'], sc['QDD'],
             sc['con_l'], sc['con_K'], sc['con_F'], sc['con_N'], sc['SW']])

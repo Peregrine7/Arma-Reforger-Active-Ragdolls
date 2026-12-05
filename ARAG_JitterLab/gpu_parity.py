@@ -4,8 +4,11 @@ The same model and start states; both step; the root position and every joint co
   python gpu_parity.py            the parity cases, then a throughput measurement
   python gpu_parity.py --speed    throughput only
 
-Pass: root within PASS_MM over 2 s in every case (chaotic contacts amplify float32 vs float64 differences, so
-the limit is generous but must catch any real maths difference - those diverge by metres or blow up).
+Contacts make the motion chaotic: a sphere on the edge of touching, or of slipping (Coulomb stick / slip), can
+go either way between float32 (GPU) and float64, and from there the two runs part like any chaotic system
+(fs_nb against ITSELF with the start nudged 1 um parts by 0.1-0.3 m in 2 s). So the gate is in two phases:
+  EXACT  until the first step a contact or slip state differs: root within EXACT_MM, for at least MIN_EXACT steps
+  CHAOS  after that: finite, and within CHAOS_MM (a maths error diverges by metres or blows up)
 """
 import os
 os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
@@ -19,7 +22,9 @@ import fs_joints as fj
 import fs_nb
 import fs_gpu
 
-PASS_MM = 20.0
+EXACT_MM = 2.0
+MIN_EXACT = 20
+CHAOS_MM = 300.0
 
 
 def cases():
@@ -86,6 +91,8 @@ def run_case(links, skin, name, c, steps=120):
         gs.slope[:] = torch.tensor(c['slope'], dtype=torch.float32, device=dev)
     worst_pos = 0.0
     worst_ang = 0.0
+    exact_pos = 0.0
+    split = None
     at = 0
     for k in range(steps):
         push = c.get('push')
@@ -109,12 +116,21 @@ def run_case(links, skin, name, c, steps=120):
             elif l.jtype == 'rev':
                 dq = max(dq, np.degrees(abs(nb.q[i, 0] - gq[i, 0])))
         if not np.all(np.isfinite(gp)):
-            return name, float('inf'), float('inf'), k, False
+            return name, float('inf'), float('inf'), k, False, float('inf'), k
+        if split is None:
+            hn = nb.has.astype(bool)
+            hg = gs.has[0].cpu().numpy().astype(bool)
+            sn = (nb.anc[:, 3] > 0.5) & hn
+            sg = (gs.sf[0, :, 0].cpu().numpy() > 0.5) & hg
+            if (hn != hg).any() or (sn != sg).any():
+                split = k
+            else:
+                exact_pos = max(exact_pos, dp)
         if dp > worst_pos:
             worst_pos, at = dp, k
         worst_ang = max(worst_ang, dq)
     same = float(torch.max(torch.abs(gs.pos[0] - gs.pos[1])).cpu()) < 1e-5
-    return name, worst_pos, worst_ang, at, same
+    return name, worst_pos, worst_ang, at, same, exact_pos, (steps if split is None else split)
 
 
 def speed(links, skin):
@@ -142,13 +158,13 @@ def speed(links, skin):
 def main():
     links, skin = fs.load_model(fj.REF, dt=np.float64)
     if '--speed' not in sys.argv:
-        print(f'{"case":28s} {"root diff mm (worst)":>22s} {"joint diff deg":>15s}  {"envs agree":>10s}  result')
+        print(f'{"case":28s} {"exact phase: mm, steps":>24s} {"after: root mm (worst)":>24s} {"joint deg":>10s}  {"envs agree":>10s}  result')
         ok_all = True
         for name, c in cases():
-            nm, dp, da, at, same = run_case(links, skin, name, c)
-            ok = dp < PASS_MM and same
+            nm, dp, da, at, same, ex, n_ex = run_case(links, skin, name, c)
+            ok = ex < EXACT_MM and n_ex >= MIN_EXACT and dp < CHAOS_MM and same
             ok_all = ok_all and ok
-            print(f'{nm:28s} {dp:14.2f} (step {at:3d}) {da:15.2f}  {str(same):>10s}  {"PASS" if ok else "FAIL"}', flush=True)
+            print(f'{nm:28s} {ex:12.3f} mm, {n_ex:4d} {dp:14.2f} (step {at:3d}) {da:10.2f}  {str(same):>10s}  {"PASS" if ok else "FAIL"}', flush=True)
         print('\nPARITY', 'PASS' if ok_all else 'FAIL')
     speed(links, skin)
 

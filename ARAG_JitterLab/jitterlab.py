@@ -1012,9 +1012,9 @@ def fsrag(a):
 UNARMED = '{2F912ED6E399FF47}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_Unarmed.et'
 PISTOL = '{42A502E3BB727CEB}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_HeliPilot.et'
 RIFLE = '{6058AB54781A0C52}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_AMG.et'   # a rifleman kit; the lab log says 'NO rifle' if not
-MOCAP_API = 12          # the Workbench build the recorder needs (ARAG_JitterLab.API): reference limits per its bend
+MOCAP_API = 13          # the Workbench build the recorder needs (ARAG_JitterLab.API): reference limits per its bend
 MOCAP_CLIPS = [
-    ('idle', {'motion': 0, 'duration': 6, 'make_ref': 1}),   # FIRST: its model becomes $profile:ARAG_FsRef.txt
+    ('idle', {'motion': 0, 'duration': 6, 'make_ref': 1}),   # FIRST (as idle__unarmed): its model becomes $profile:ARAG_FsRef.txt
     ('walk_fwd', {'motion': 1, 'speed': 1, 'duration': 6}),
     ('walk_back', {'motion': 2, 'speed': 1, 'duration': 6}),
     ('side_left', {'motion': 3, 'speed': 1, 'duration': 6}),
@@ -1024,6 +1024,9 @@ MOCAP_CLIPS = [
     ('walk_stop', {'motion': 7, 'speed': 1, 'duration': 6}),
     ('jump', {'motion': 9, 'duration': 6}),
     ('sprint_fwd', {'motion': 1, 'speed': 3, 'duration': 5}),     # the game sprints forward only
+    # ACCELERATION: one smooth forward clip, walk -> run -> sprint (speed ramp rt/rv knots, recorder API 13)
+    ('accel_fwd', {'motion': 1, 'speed': 1, 'duration': 12, 'rt0': 1.5, 'rv0': 1, 'rt1': 4.5, 'rv1': 2, 'rt2': 6.5, 'rv2': 2,
+                   'rt3': 9.5, 'rv3': 3}),
 ] + [(f'run_{d}', {'motion': m, 'speed': 2, 'duration': 5}) for d, m in (('fwd', 1), ('back', 2), ('left', 3), ('right', 4))]
 # CROUCH + TRANSITIONS (scripted motion 20: start stance, one stance switch at stance_t, walking over [move_t0, move_t1))
 _DIRS = (('fwd', 1), ('back', 2), ('left', 3), ('right', 4))
@@ -1040,18 +1043,18 @@ MOCAP_CLIPS += [('crouch_down', {'motion': 20, 'stance0': 0, 'stance_t': 1.5, 'd
 CROUCH_DYN = 0.4      # the crouch HEIGHT (dynamic stance): 0.4 = the game reports CROUCH, pelvis 0.45 m (ForceStance alone did nothing)
 MOCAP_CLIPS = [(n, {**o, 'dyn': CROUCH_DYN} if o.get('motion') == 20 else o) for n, o in MOCAP_CLIPS]
 CROUCH_SET = [n for n, o in MOCAP_CLIPS if o.get('motion') == 20]
-# UNARMED versions of the crouch / transition set and the turn (training is unarmed for now)
-MOCAP_CLIPS += [(f'{n}__unarmed', {**o, 'prefab': UNARMED}) for n, o in MOCAP_CLIPS if n in CROUCH_SET or n == 'turn']
-UNARMED_NEW = [f'{n}__unarmed' for n in CROUCH_SET] + ['turn__unarmed']
-# WEAPON variants: the same motions unarmed (the US unarmed soldier) and with a pistol in hand (a heli pilot, his sidearm)
+# Every clip is named by what he holds. UNARMED = the US unarmed soldier, for EVERY motion (the director's own soldier
+# is unarmed too, so un-suffixed clips would only duplicate these). idle__unarmed is first and builds the reference model.
+_BASE = MOCAP_CLIPS
 _WV = ('idle', 'walk_fwd', 'walk_back', 'side_left', 'side_right', 'walk_stop', 'jump', 'run_fwd', 'sprint_fwd')
-MOCAP_CLIPS += [(f'{n}__unarmed', {**o, 'prefab': UNARMED}) for n, o in MOCAP_CLIPS if n in _WV]
-MOCAP_CLIPS += [(f'{n}__pistol', {**o, 'prefab': PISTOL, 'weapon': 'pistol'}) for n, o in MOCAP_CLIPS if n in _WV]
-# RIFLE variants: a US assistant MG with his rifle in hand (most soldiers in game carry one). The walking set
-# without the jump (the jump clips swing past range) plus the whole crouch / transition set
-RIFLE_NEW = [f'{n}__rifle' for n, o in MOCAP_CLIPS if (n in _WV and n != 'jump') or n in CROUCH_SET]
-MOCAP_CLIPS += [(f'{n}__rifle', {**o, 'prefab': RIFLE, 'weapon': 'rifle'}) for n, o in MOCAP_CLIPS if f'{n}__rifle' in RIFLE_NEW]
-MOCAP_CLIPS = [(n, {k: v for k, v in o.items() if not (k == 'make_ref' and '__' in n)}) for n, o in MOCAP_CLIPS]
+MOCAP_CLIPS = [(f'{n}__unarmed', {**o, 'prefab': UNARMED}) for n, o in _BASE]
+# PISTOL: the walking set with a pistol in hand (a heli pilot, his sidearm)
+MOCAP_CLIPS += [(f'{n}__pistol', {**o, 'prefab': PISTOL, 'weapon': 'pistol'}) for n, o in _BASE if n in _WV]
+# RIFLE: a US assistant MG with his rifle in hand (most soldiers in game carry one). The walking set without the jump
+# (the jump clips swing past range) plus the whole crouch / transition set
+RIFLE_NEW = [f'{n}__rifle' for n, o in _BASE if (n in _WV and n != 'jump') or n in CROUCH_SET]
+MOCAP_CLIPS += [(f'{n}__rifle', {**o, 'prefab': RIFLE, 'weapon': 'rifle'}) for n, o in _BASE if f'{n}__rifle' in RIFLE_NEW]
+MOCAP_CLIPS = [(n, {k: v for k, v in o.items() if not (k == 'make_ref' and n != 'idle__unarmed')}) for n, o in MOCAP_CLIPS]
 
 
 def mocap(a):
@@ -1063,7 +1066,7 @@ def mocap(a):
     # training holds while Workbench records (every run that is not paused already); resumed at the end
     paused = []
     for d in os.listdir('.'):
-        if d.startswith('amp') and os.path.exists(os.path.join(d, 'latest.pt')) and not os.path.exists(os.path.join(d, 'PAUSE')):
+        if d.startswith(('amp', 'track_')) and os.path.exists(os.path.join(d, 'latest.pt')) and not os.path.exists(os.path.join(d, 'PAUSE')):
             open(os.path.join(d, 'PAUSE'), 'w').close()
             paused.append(os.path.join(d, 'PAUSE'))
     if paused:
@@ -1087,8 +1090,23 @@ def _mocap_clips(a, lab):
         shutil.copytree('mocap', arch)
         print('previous clips archived to', arch)
     os.makedirs('mocap', exist_ok=True)
-    want = RIFLE_NEW if a.only == 'rifle' else (a.only.split(',') if a.only else None)   # --only rifle: the rifle set
+    if a.only == 'stand':           # the standing training set + the acceleration clip
+        import clip_sets
+        want = list(clip_sets.SETS['stand_unarmed']) + ['accel_fwd__unarmed']
+    else:
+        want = RIFLE_NEW if a.only == 'rifle' else (a.only.split(',') if a.only else None)   # --only rifle: the rifle set
     clips = MOCAP_CLIPS if not want else [c for c in MOCAP_CLIPS if c[0] in want]
+    if getattr(a, 'keep_ref', False):
+        clips = [(n, {k: v for k, v in o.items() if k != 'make_ref'}) for n, o in clips]
+    if a.only:
+        # the clips about to be overwritten are kept: mocap_archive/<date_time>/
+        old = [f for n, _ in clips for f in (n + '.csv', n + '_model.txt', n + '_weapon.txt') if os.path.exists(os.path.join('mocap', f))]
+        if old:
+            arch = os.path.join('mocap_archive', time.strftime('%Y%m%d_%H%M%S'))
+            os.makedirs(arch, exist_ok=True)
+            for f in old:
+                shutil.copy2(os.path.join('mocap', f), os.path.join(arch, f))
+            print(f'{len(old)} files about to be re-recorded archived to', arch)
     print('| clip | frames | frame-0 largest joint angle deg | root moved m | mean ghost speed m/s | root height m (min / max) |')
     print('|---|---|---|---|---|---|')
     for name, opt in clips:
@@ -1106,7 +1124,13 @@ def _mocap_clips(a, lab):
             with open(os.path.join('mocap', name + '_weapon.txt'), 'w') as fw:
                 fw.write(f'type {mw.group(1)} kg {mw.group(2)}' + chr(10))
         if opt.get('make_ref'):
-            shutil.copy(os.path.join(os.path.dirname(lab.dir), 'ARAG_FsRef.txt'), os.path.join('mocap', 'ref.txt'))
+            # a NEW reference: the game builds the soles level on the ground of his (lopsided) idle stance - make
+            # both feet the same before anything uses it (symmetric_soles.py)
+            import symmetric_soles
+            prof = os.path.join(os.path.dirname(lab.dir), 'ARAG_FsRef.txt')
+            symmetric_soles.fix(prof)
+            shutil.copy(prof, os.path.join('mocap', 'ref.txt'))
+            print('NEW reference model: copy it to addons/ActiveRagdoll/ARAG_Data/ARAG_FsRef.txt for training and the shipped addon', flush=True)
         df = pd.read_csv(dst)
         r0 = df.iloc[0]
         worst = 0.0
@@ -1164,7 +1188,8 @@ def main():
     p.add_argument('--set-name', default='first')
     p.add_argument('--only', default='')
     p = sub.add_parser('mocap', help='record reference motion from a ghost soldier (our joint coordinates)')
-    p.add_argument('--only', default='')
+    p.add_argument('--only', default='', help="comma list of clips, 'rifle' (the rifle set) or 'stand' (stand_unarmed + accel_fwd)")
+    p.add_argument('--keep_ref', action='store_true', help='re-record idle__unarmed without rebuilding the reference model')
     p = sub.add_parser('noise')
     p.add_argument('--body', type=int, default=0)
     p.add_argument('--rate', type=int, default=60)
