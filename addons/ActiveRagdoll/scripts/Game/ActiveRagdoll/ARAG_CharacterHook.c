@@ -28,25 +28,30 @@ modded class SCR_CharacterControllerComponent
 			ARAG_RagdollEntity.ReleaseCharacter(character);	// woke up: back to the game
 			return;
 		}
-		if (!ARAG_RagdollSettings.s_bReplaceVanilla)
-			return;
-		if (CompartmentAccessComponent.GetVehicleIn(character))
-			return;	// in a vehicle seat: leave it to the game
 		ARAG_RagdollEntity mine = ARAG_RagdollEntity.FindFor(character);
 		if (mine)
 		{
-			// already ours (knocked down -> incapacitated / dead, or unconscious -> dead)
+			// already ours (knocked down -> incapacitated / dead, or unconscious -> dead); killed by us now: more important
+			ARAG_RagdollManager.Adopt(mine, character);
 			mine.OnLifeLost(newLifeState == ECharacterLifeState.DEAD);
 			return;
 		}
-		if (!ARAG_NetBudget.CanTakeOver())
-			return;	// too many of ours awake: this one gets the game's ragdoll
+		// the MANAGER decides whether ours runs at all (settings, vehicles in his box, budget...); else vanilla
+		string why;
+		if (!ARAG_RagdollManager.Allow(character, why))
+		{
+			ARAG_RagdollManager.Refused(character, why, typename.EnumToString(ECharacterLifeState, newLifeState));
+			return;
+		}
 
 		// ours takes over AT ONCE (the game's ragdoll never starts); on death we drop the weapon ourselves
 		// at once (a death starts the game's own ragdoll: sampling his bones over the next frames saw him already
 		// collapsing). His pose = this frame's; his velocity = the character's own (ReplaceCharacter keeps it)
 		ARAG_RagdollEntity rag = ARAG_RagdollEntity.ReplaceCharacter(character, false, newLifeState == ECharacterLifeState.DEAD);
 		if (rag)
+		{
 			rag.m_bFate = ARAG_RagdollSettings.s_bFate;
+			ARAG_RagdollManager.Adopt(rag, character);
+		}
 	}
 }

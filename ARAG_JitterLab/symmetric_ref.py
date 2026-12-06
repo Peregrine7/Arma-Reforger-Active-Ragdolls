@@ -250,6 +250,7 @@ def build(src=SRC, verbose=True):
     h = lowest(m) - lowest(out)
     for l in out.links:
         l['P'] = l['P'] + np.array([0.0, h, 0.0])
+    reshape_spheres(out)
     out.root = out.links[0]['P'].copy()
     # hinges: child = parent x a turn about x in the null stance (so the axis is x in both)
     for l in out.links:
@@ -269,6 +270,37 @@ def build(src=SRC, verbose=True):
     # the old box limits only matter if the joint table fails to load; written from the table (wide for balls)
     out.limits = {}
     return m, out, D, Dc
+
+
+# CONTACT SPHERES re-shaped (world, null stance: x = his left -> right is +x, y up, z = forward; metres).
+# The capture turns each body's capsule into spheres along its bone: the torso capsules are short and run up the
+# spine, so chest / spine came out as one ball each (~20 cm across, the body is 30-35) and arms crossing the body
+# went through them. Torso parts become a ROW across the body; the head pair sat ~4 cm above the skull and the neck
+# pair at the chin - both moved down. Self-collision pairs are built in this (T-) pose: nothing new overlaps there.
+SHAPES = {
+    #   part         spheres: (x, dy, dz) offsets from the captured centre, radius
+    'chest':     [((-0.045, 0.0, 0.015), 0.095), ((0.0, 0.0, 0.015), 0.095), ((0.045, 0.0, 0.015), 0.095)],
+    'spineHigh': [((-0.045, 0.0, 0.01), 0.09), ((0.0, 0.0, 0.01), 0.09), ((0.045, 0.0, 0.01), 0.09)],
+    'spineLow':  [((-0.04, 0.0, 0.0), 0.085), ((0.0, 0.0, 0.0), 0.085), ((0.04, 0.0, 0.0), 0.085)],
+    'neck':      [((0.0, -0.035, -0.008), 0.048), ((0.0, -0.025, -0.008), 0.048)],
+    'head':      [((0.0, -0.045, -0.01), 0.092), ((0.0, -0.035, -0.01), 0.092)],
+}
+
+
+def reshape_spheres(out):
+    """SHAPES: replace a part's spheres by offsets (world frame of the null stance) from their old centre"""
+    names = [l['name'] for l in out.links]
+    for nm, spec in SHAPES.items():
+        li = names.index(nm)
+        l = out.links[li]
+        old = [(p, r) for s, p, r in out.spheres if s == li]
+        cw = np.mean([l['P'] + l['R'] @ p for p, _ in old], axis=0)
+        out.spheres = [sp for sp in out.spheres if sp[0] != li]
+        for off, r in spec:
+            w = cw + np.array(off, dtype=float)
+            out.spheres.append([li, l['R'].T @ (w - l['P']), r])
+        print(f'  spheres: {nm} {len(old)} -> {len(spec)}  (was centre {np.round(cw, 3)})')
+    out.spheres.sort(key=lambda sp: sp[0])
 
 
 def convert_pose(old, new, D, root_q_old, joint_old):

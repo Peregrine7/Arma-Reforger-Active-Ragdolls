@@ -6,5 +6,8 @@ ARAG_TestDirectorEntity ARAG_Director {
  m_bRagReplace 1
  m_iRagReplaceMode "FATE DESIGN (how soldiers go down: rules, fates, designed poses + reaches; play them out, save to the game)"
  m_sFsBalanceNet "$profile:ARAG_FsStudentWalk_09RL1.txt"
+ m_iLog None
+ m_iManagerMaxOurs 5
+ m_fContactMargin 0.02
  m_bLabels 0
 }

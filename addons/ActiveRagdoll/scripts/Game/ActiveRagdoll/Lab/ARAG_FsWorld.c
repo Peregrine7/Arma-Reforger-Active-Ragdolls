@@ -9,12 +9,19 @@
 //!    it like the ground. The engine also pushes movable objects (a car, a crate) through the proxies,
 //!    with the proxies' real masses - nothing is handed back by script.
 //!  - FLOORS that are entities (buildings, bridges): one ray down from the pelvis - the net's height input.
-//!  - WATER: buoyancy and drag per link (the game's water surface: ocean, ponds, rivers).
+//!  - WATER: buoyancy and drag per link (the game's water surface: ocean, ponds, rivers). The LIFT is in the
+//!    CHEST (lungs): every other part is slightly heavier than water (s_fLimbBuoyancy), the chest carries the
+//!    rest so the whole body still floats at s_fBuoyancy. DEAD: the chest's extra lift fades over s_fDeadFade s
+//!    (lungs fill) - then he sinks slowly, like any part.
 //! Cost: no script traces for contacts at all; one ray a frame for the floor.
 //------------------------------------------------------------------------------------------------
 class ARAG_FsWorld
 {
 	static float s_fBuoyancy = 1.02;	//!< x his weight when fully under (a body with lungs + clothing floats low)
+	static float s_fLimbBuoyancy = 0.95;	//!< x its own weight, every part but the chest (slightly negative: sinks)
+	static float s_fDeadFade = 4.0;		//!< s: dead, the chest's lift fades to s_fLimbBuoyancy over this
+	bool m_bDead;				//!< he is dead (set by the ragdoll each frame)
+	protected float m_fDeadT;		//!< s dead (in the water updates)
 	static float s_fWaterDrag = 2.0;	//!< linear water drag, 1/s (x link mass)
 	static float s_fWaterDrag2 = 15.0;	//!< quadratic water drag per link, N s^2 / m^2
 	static float s_fReach = 0.03;		//!< m: a sphere takes a plane when it is within this of it (or inside)
@@ -99,6 +106,10 @@ class ARAG_FsWorld
 			return false;
 		if (GenericTerrainEntity.Cast(e))
 			return false;	// the terrain: the solver's own ground contact
+		// ANOTHER RAGDOLL's bodies: never a surface (their proxies lag and overlap deep: both pushed off hard and
+		// launched). Ragdoll vs ragdoll is solver sphere against solver sphere (ARAG_FsRagdoll.CollidePair)
+		if (ARAG_RagPartEntity.Cast(e) || ARAG_RagdollEntity.Cast(e))
+			return false;
 		Physics ph = e.GetPhysics();
 		if (ph && ph.IsDynamic() && ph.GetMass() < s_fLightKg)
 			return false;	// a rifle, a helmet, a can: pushed by the proxies, never pushing back on the body
@@ -422,7 +433,7 @@ class ARAG_FsWorld
 				{
 					if (m_aPl[k] != i || !OnPlane(k, cw, r))
 						continue;
-					float pen = r - vector.Dot(m_aPn[k], cw - m_aPp[k]);
+					float pen = r + m_Fs.m_fMargin - vector.Dot(m_aPn[k], cw - m_aPp[k]);
 					if (pen > bestPen)
 					{
 						bestPen = pen;
@@ -432,7 +443,7 @@ class ARAG_FsWorld
 				bool on = best >= 0;
 				if (on)
 				{
-					l.m_aWq[c] = m_aPp[best] - org;
+					l.m_aWq[c] = m_aPp[best] + m_aPn[best] * m_Fs.m_fMargin - org;	// the surface pushed out by the margin
 					l.m_aWn[c] = m_aPn[best];
 					vector vs = vector.Zero;
 					Physics ph = m_aPe[best].GetPhysics();
@@ -472,6 +483,7 @@ class ARAG_FsWorld
 				m_Fs.m_vSupportN = hn;
 			}
 		}
+		m_fWaterDt = dt;
 		UpdateWater(w);
 		if (ARAG_RagdollSettings.s_bDebugDraw)
 			DrawContacts();
@@ -573,6 +585,8 @@ class ARAG_FsWorld
 		m_Fs = null;
 	}
 
+	protected float m_fWaterDt;
+
 	protected void UpdateWater(BaseWorld w)
 	{
 		vector pelvis = m_Fs.ComWorld(0);
@@ -582,10 +596,34 @@ class ARAG_FsWorld
 		vector ext;
 		// ask from below him: true = that point is under water, sp = the surface above it
 		m_bWater = ChimeraWorldUtils.TryGetWaterSurface(w, pelvis - Vector(0, 1.2, 0), sp, wt, tws, ext);
+		// the SEA under dry land: the point asked about is under the terrain, below sea level - not water
+		if (m_bWater && sp[1] < w.GetSurfaceY(pelvis[0], pelvis[2]))
+			m_bWater = false;
 		m_fWaterY = sp[1];
 		m_fWaterDepth = -1;
 		if (m_bWater)
 			m_fWaterDepth = m_fWaterY - pelvis[1];
+		// the chest carries what the rest lacks: the whole body floats at s_fBuoyancy (alive)
+		float mAll = m_Fs.TotalMass();
+		float mChest = 0;
+		foreach (ARAG_FsLink lc : m_Fs.m_aL)
+		{
+			if (lc.m_sName == "chest")
+				mChest += lc.m_fMass;
+		}
+		float kChest = s_fLimbBuoyancy;
+		if (mChest > 0)
+			kChest = (s_fBuoyancy * mAll - s_fLimbBuoyancy * (mAll - mChest)) / mChest;
+		// dead: the lungs' lift fades
+		if (m_bDead)
+		{
+			if (m_bWater)
+				m_fDeadT += m_fWaterDt;
+			float fade = 1;
+			if (s_fDeadFade > 0)
+				fade = Math.Clamp(1 - m_fDeadT / s_fDeadFade, 0, 1);
+			kChest = s_fLimbBuoyancy + (kChest - s_fLimbBuoyancy) * fade;
+		}
 		foreach (ARAG_FsLink l : m_Fs.m_aL)
 		{
 			if (!m_bWater)
@@ -593,6 +631,9 @@ class ARAG_FsWorld
 				l.m_vExtF = vector.Zero;
 				continue;
 			}
+			float kb = s_fLimbBuoyancy;
+			if (l.m_sName == "chest")
+				kb = kChest;
 			vector cw = m_Fs.m_vOrigin + l.m_vP + ARAG_FsRagdoll.MV(l.m_R, l.m_vCom);
 			float r = Math.Max(l.m_fBr, 0.08);
 			float sub = Math.Clamp((m_fWaterY - cw[1] + r) / (2 * r), 0, 1);
@@ -602,7 +643,7 @@ class ARAG_FsWorld
 				continue;
 			}
 			vector v = ARAG_FsRagdoll.MV(l.m_R, l.m_vVl + ARAG_FsRagdoll.Cr(l.m_vVw, l.m_vCom));
-			vector F = Vector(0, sub * l.m_fMass * ARAG_FsRagdoll.G * s_fBuoyancy, 0);
+			vector F = Vector(0, sub * l.m_fMass * ARAG_FsRagdoll.G * kb, 0);
 			F = F - v * (sub * l.m_fMass * s_fWaterDrag) - v * (sub * s_fWaterDrag2 * v.Length());
 			l.m_vExtF = F;
 		}

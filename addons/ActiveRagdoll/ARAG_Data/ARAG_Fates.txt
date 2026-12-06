@@ -16,7 +16,7 @@ fate|name=stomach|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=stomach|driver=net|motion=WRITHE|dur=0.71|dur_max=1.4|str=1|blend=STOMACH_GRAB|blend_w=1
 phase|fate=stomach|driver=net|motion=keep|dur=0.71|dur_max=1.21|str=0|blend=STOMACH_GRAB|blend_w=1
 fate|name=incap_neck_clutch|goal=inherit|goal_hold=0|goal_fade=1.5
-phase|fate=incap_neck_clutch|driver=net|motion=CLUTCH NECK|dur=6.31|dur_max=8.00999|str=0.2|blend=CLUTCH NECK|blend_w=1
+phase|fate=incap_neck_clutch|driver=net|motion=CLUTCH NECK|dur=5.91|dur_max=7.00999|str=7.45058e-09|blend=CLUTCH NECK|blend_w=1
 fate|name=short_kick|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=short_kick|driver=pose|motion=KICK|dur=0.01|dur_max=0.4|str=1|blend=KICK|blend_w=0.3
 phase|fate=short_kick|driver=pose|motion=KICK|dur=0.21|dur_max=0.5|str=0|blend=KICK|blend_w=0.3
@@ -24,9 +24,20 @@ phase|fate=short_kick|driver=net|motion=keep|dur=0.71|dur_max=1.21|str=0|blend=|
 fate|name=short_stiffen|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=short_stiffen|driver=net|motion=ATTENTION|dur=0.0999999|dur_max=0.5|str=1|blend=ATTENTION|blend_w=1
 phase|fate=short_stiffen|driver=net|motion=keep|dur=0.500001|dur_max=1|str=0|blend=|blend_w=0.3
-rule|state=killed|cause=bullet|zone=head|trained=any|fates=incap_neck_clutch:30,short_kick:40
-rule|state=incap|cause=bullet|zone=stomach|trained=any|fates=incap_net_sider:100
+fate|name=net_2sfade|goal=inherit|goal_hold=0|goal_fade=1.5
+phase|fate=net_2sfade|driver=net|motion=random|dur=0.2|dur_max=0.9|str=1|blend=|blend_w=0.3
+phase|fate=net_2sfade|driver=net|motion=keep|dur=2|dur_max=3|str=0|blend=|blend_w=0.3
+fate|name=hands_face|goal=inherit|goal_hold=0|goal_fade=1.5
+phase|fate=hands_face|driver=net|motion=random|dur=1|dur_max=1|str=0|blend=HANDS TO FACE|blend_w=1
+fate|name=grab_foot_r|goal=inherit|goal_hold=0|goal_fade=1.5
+phase|fate=grab_foot_r|driver=net|motion=random|dur=3|dur_max=3|str=1|blend=GRAB FOOT|blend_w=1
+phase|fate=grab_foot_r|driver=net|motion=keep|dur=3|dur_max=3|str=0|blend=GRAB FOOT|blend_w=1
+rule|state=killed|cause=bullet|zone=head|trained=any|fates=incap_neck_clutch:25,short_kick:50,hands_face:50
+rule|state=incap|cause=bullet|zone=head|trained=any|fates=incap_neck_clutch:40,hands_face:70
+rule|state=killed|cause=bullet|zone=chest|trained=any|fates=killed_net_sidel:50,incap_net_sider:50,net_2sfade:50
+rule|state=incap|cause=blast|zone=any|trained=any|fates=hands_face:100,short_kick:25,stomach:75,short_stiffen:15,grab_foot_r:75
+rule|state=incap|cause=bullet|zone=stomach|trained=any|fates=stomach:100
+rule|state=incap|cause=other|zone=any|trained=any|fates=net_2sfade:100
 rule|state=incap|cause=any|zone=head|trained=any|fates=incap_neck:100
-rule|state=incap|cause=any|zone=any|trained=any|fates=incap_net_sider:75,incap_neck:25
+rule|state=incap|cause=any|zone=any|trained=any|fates=net_2sfade:75
 rule|state=killed|cause=any|zone=any|trained=any|fates=stomach:60,short_kick:70,killed_net_sidel:50,short_stiffen:70
-rule|state=incap|cause=other|zone=any|trained=any|fates=incap_net_sider:100

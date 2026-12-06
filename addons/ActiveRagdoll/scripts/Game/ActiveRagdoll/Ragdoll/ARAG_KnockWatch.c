@@ -73,8 +73,8 @@ class ARAG_KnockWatch
 	{
 		if (!s_aChars)
 			return;
-		if (!s_bEnabled || !ARAG_RagdollSettings.s_bReplaceVanilla || !ARAG_RagdollSettings.s_bFeatherstone)
-			return;
+		if (ARAG_HitDebug.s_bDraw)
+			ARAG_HitDebug.DrawMarks();
 		for (int i = s_aChars.Count() - 1; i >= 0; i--)
 		{
 			IEntity ch = s_aChars[i];
@@ -83,6 +83,16 @@ class ARAG_KnockWatch
 				s_aChars.Remove(i);
 				continue;
 			}
+			// the MANAGER: its debug boxes, and vehicles reaching one of ours
+			if (ARAG_RagdollManager.s_bDraw)
+				ARAG_RagdollManager.Draw(ch);
+			if (ARAG_RagdollEntity.FindFor(ch))
+				ARAG_RagdollManager.WatchOurs(ch);
+			// the hit-zone debug view (ARAG_HitDebug)
+			if (ARAG_HitDebug.s_bDraw)
+				ARAG_HitDebug.Draw(ch);
+			if (!s_bEnabled || !ARAG_RagdollSettings.s_bFeatherstone)
+				continue;
 			CharacterAnimationComponent ca = CharacterAnimationComponent.Cast(ch.FindComponent(CharacterAnimationComponent));
 			if (!ca || !ca.IsRagdollActive())
 				continue;
@@ -93,13 +103,19 @@ class ARAG_KnockWatch
 				continue;	// waking up (the game's wake-up plays): not a knockdown
 			if (ARAG_RagdollEntity.FindFor(ch) || Ignored(ch))
 				continue;
-			if (CompartmentAccessComponent.GetVehicleIn(ch))
+			string why;
+			if (!ARAG_RagdollManager.Allow(ch, why))
+			{
+				ARAG_RagdollManager.Refused(ch, why, "knocked down");
+				Ignore(ch, IGNORE_AFTER);	// the game's ragdoll has him: don't ask again every frame
 				continue;
-			if (!ARAG_NetBudget.CanTakeOver())
-				continue;
+			}
 			ARAG_RagdollEntity rag = ARAG_RagdollEntity.ReplaceCharacter(ch, false, false);
 			if (rag)
+			{
 				rag.SetKnockdown();
+				ARAG_RagdollManager.Adopt(rag, ch);
+			}
 		}
 	}
 }

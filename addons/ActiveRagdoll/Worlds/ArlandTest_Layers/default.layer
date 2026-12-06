@@ -5,7 +5,25 @@ ARAG_TestDirectorEntity ARAG_Director {
  m_fDistance 0
  m_fStartDelay 1
  m_bRagReplace 1
+ m_iRefModel "SYMMETRIC (null stance - the new teacher's)"
  m_sFsBalanceNet "$profile:ARAG_FsStudentWalk_09RL1.txt"
  m_iLog None
  m_bLabels 0
+}
+$grp SCR_ChimeraCharacter : "{37578B1666981FCE}Prefabs/Characters/Core/Character_Base.et" {
+ {
+  coords 1387.954 39 2177.297
+ }
+ {
+  coords 1390.857 39 2176.104
+ }
+ {
+  coords 1384.975 39.012 2176.559
+ }
+ {
+  coords 1387.928 39 2174.811
+ }
+ {
+  coords 1390.534 39.01 2174.712
+ }
 }

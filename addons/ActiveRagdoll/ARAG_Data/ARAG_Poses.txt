@@ -3,12 +3,12 @@ pose|name=NECK GRAB L|def=free|level=1|trans=0.05
 pj|pose=NECK GRAB L|key=handL|mode=active|flex=0|abd=0|twist=0|level=0.5
 reach|pose=NECK GRAB L|eff=handL|to=neck|off=0 0 0.06|level=1
 pose|name=STOMACH_GRAB|def=free|level=1|trans=0.05
-pj|pose=STOMACH_GRAB|key=handL|mode=active|flex=0|abd=0|twist=0|level=-1
-pj|pose=STOMACH_GRAB|key=footR|mode=free|flex=0|abd=0|twist=0|level=-1
-pj|pose=STOMACH_GRAB|key=spineLow|mode=active|flex=25|abd=0|twist=0|level=-1
-pj|pose=STOMACH_GRAB|key=neck|mode=active|flex=10|abd=0|twist=0|level=-1
-reach|pose=STOMACH_GRAB|eff=handL|to=pelvis|off=0 0.37 -0.21|level=1
-reach|pose=STOMACH_GRAB|eff=handR|to=pelvis|off=0 0.4 -0.2|level=1
+pj|pose=STOMACH_GRAB|key=head|mode=active|flex=70|abd=0|twist=0|level=-1
+pj|pose=STOMACH_GRAB|key=neck|mode=active|flex=30|abd=0|twist=0|level=-1
+pj|pose=STOMACH_GRAB|key=spineLow|mode=active|flex=20|abd=0|twist=0|level=-1
+pj|pose=STOMACH_GRAB|key=spineHigh|mode=active|flex=20|abd=0|twist=0|level=-1
+reach|pose=STOMACH_GRAB|eff=handL|to=pelvis|off=0 0.1 0.23|level=1
+reach|pose=STOMACH_GRAB|eff=handR|to=pelvis|off=0 0.18 0.21|level=1
 pose|name=DEADLEG_R|def=free|level=1|trans=0.05
 pj|pose=DEADLEG_R|key=thighR|mode=relaxed|flex=0|abd=0|twist=0|level=-1
 pj|pose=DEADLEG_R|key=shinR|mode=relaxed|flex=0|abd=0|twist=0|level=-1
@@ -17,6 +17,11 @@ pose|name=HANDS TO FACE|def=free|level=1|trans=0.05
 pj|pose=HANDS TO FACE|key=upperArm|mode=active|flex=60|abd=15|twist=0|level=-1
 pj|pose=HANDS TO FACE|key=foreArm|mode=active|flex=140|abd=0|twist=0|level=-1
 pj|pose=HANDS TO FACE|key=hand|mode=active|flex=0|abd=0|twist=0|level=-1
+pj|pose=HANDS TO FACE|key=head|mode=active|flex=-10|abd=0|twist=0|level=-1
+pj|pose=HANDS TO FACE|key=neck|mode=active|flex=-20|abd=0|twist=0|level=-1
+pj|pose=HANDS TO FACE|key=chest|mode=active|flex=-10|abd=0|twist=0|level=-1
+reach|pose=HANDS TO FACE|eff=handL|to=head|off=0 -0.08 0.07|level=1
+reach|pose=HANDS TO FACE|eff=handR|to=head|off=0.06 0 0.06|level=1
 pose|name=NECK_GRAB_LR|def=free|level=1|trans=0.05
 reach|pose=NECK_GRAB_LR|eff=handL|to=neck|off=0 0 0.06|level=1
 reach|pose=NECK_GRAB_LR|eff=handR|to=neck|off=0 -0.08 0.07|level=1
@@ -25,6 +30,13 @@ pj|pose=REACH_R|key=upperArmR|mode=active|flex=80|abd=10|twist=0|level=0.85
 pj|pose=REACH_R|key=foreArmR|mode=free|flex=0|abd=0|twist=0|level=0.5
 pj|pose=REACH_R|key=clavicleR|mode=active|flex=60|abd=0|twist=0|level=0.25
 reach|pose=REACH_R|eff=handL|to=neck|off=0 0 0.06|level=1
+pose|name=GRAB FOOT|def=free|level=1|trans=0.05
+pj|pose=GRAB FOOT|key=thighR|mode=active|flex=100|abd=0|twist=0|level=-0.75
+pj|pose=GRAB FOOT|key=shinR|mode=active|flex=65|abd=0|twist=0|level=-1
+pj|pose=GRAB FOOT|key=footR|mode=free|flex=0|abd=0|twist=0|level=-1
+pj|pose=GRAB FOOT|key=spineLow|mode=active|flex=40|abd=0|twist=-30|level=-1
+reach|pose=GRAB FOOT|eff=handR|to=shinR|off=0 0 0.06|level=1
+reach|pose=GRAB FOOT|eff=handL|to=shinR|off=0.26 -0.34 -0.01|level=1
 anim|name=CLUTCH NECK|loop=1|keys=REACH_R:1,NECK_GRAB_LR:2,REACH_R:2
 seq|name=CURL THEN KICK|steps=PROTECTIVE CURL:1.2,KICK:1
 seq|name=KICK_FETAL|steps=KICK:0.6,FETAL:1

@@ -24,15 +24,69 @@ class ARAG_Hits
 
 	// BULLETS: impulse = mass x impact velocity (x gain, 1 = the bullet's own momentum). Capped.
 	static float s_fBulletMass = 0.01;	//!< kg (5.56: 4 g, 7.62: 10 g)
-	static float s_fBulletGain = 3;     // TEMP OVERRIDE
-	static float s_fBulletMax = 60;		//!< N s
+	static float s_fBulletGain = 2;     // TEMP OVERRIDE
+	static float s_fBulletMax = 20;		//!< N s
 	// BLASTS: realistic and LOW - a lethal blast moves a body a metre or two, it does not launch it
-	static float s_fBlastGain = 0.5;	//!< N s per damage point
-	static float s_fBlastMax = 20;		//!< N s 
+	static float s_fBlastGain = 0.50;	//!< N s per damage point
+	static float s_fBlastMax = 500;		//!< N s 
 	static float s_fMelee = 15;			//!< N s
 	static bool s_bLog = true;
 
 	protected static ref array<ref ARAG_Hit> s_aPending = {};
+
+	// WHO hurt him last (the manager: "killed by us" first)
+	protected static ref array<IEntity> s_aByChar = {};
+	protected static ref array<bool> s_aByUs = {};
+	protected static ref array<float> s_aByT = {};
+
+	protected static void NoteBy(IEntity character, Instigator ins)
+	{
+		bool us = ByLocalPlayer(ins);
+		int i = s_aByChar.Find(character);
+		if (i < 0)
+		{
+			for (int k = s_aByChar.Count() - 1; k >= 0; k--)
+			{
+				if (!s_aByChar[k])
+				{
+					s_aByChar.Remove(k);
+					s_aByUs.Remove(k);
+					s_aByT.Remove(k);
+				}
+			}
+			s_aByChar.Insert(character);
+			s_aByUs.Insert(us);
+			s_aByT.Insert(Now());
+			return;
+		}
+		s_aByUs[i] = us;
+		s_aByT[i] = Now();
+	}
+
+	//! the damage came from the local player (his soldier, or his player id)
+	static bool ByLocalPlayer(Instigator ins)
+	{
+		if (!ins)
+			return false;
+		PlayerController pc = GetGame().GetPlayerController();
+		if (!pc)
+			return false;
+		IEntity me = pc.GetControlledEntity();
+		IEntity by = ins.GetInstigatorEntity();
+		if (me && by && (by == me || by.GetRootParent() == me))
+			return true;
+		int id = ins.GetInstigatorPlayerID();
+		return id > 0 && id == pc.GetPlayerId();
+	}
+
+	//! the last damage on him (within the last s seconds) was ours
+	static bool LastByUs(IEntity character, float within = 5)
+	{
+		int i = s_aByChar.Find(character);
+		if (i < 0)
+			return false;
+		return s_aByUs[i] && Now() - s_aByT[i] <= within;
+	}
 
 	static float Now()
 	{
@@ -71,6 +125,7 @@ class ARAG_Hits
 	{
 		if (!character || !ctx)
 			return;
+		NoteBy(character, ctx.instigator);
 		if (SCR_BlastForceDamageEffect.Cast(ctx.damageEffect))
 		{
 			OnBlast(character, ctx);
@@ -106,6 +161,8 @@ class ARAG_Hits
 			// bleeding, fire, collisions...: no push, but still the cause of death
 			h.m_iKind = KIND_OTHER;
 		}
+		if (h.m_iKind == KIND_BULLET)
+			ARAG_HitDebug.Mark(h.m_vPos);
 		if (h.m_iKind == KIND_BULLET && Duplicate(h))
 			return;
 		Deliver(h);

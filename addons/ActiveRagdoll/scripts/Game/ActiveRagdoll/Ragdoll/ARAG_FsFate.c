@@ -120,6 +120,20 @@ class ARAG_FsFate
 		Rebuild(false);
 	}
 
+	//! BUMPED (the manager): limp from now on - every phase left is skipped
+	void ForceLimp()
+	{
+		m_iPh = m_aPh.Count();
+		ARAG_FatePhase p = Add(0.01, 0, 0, 0, true);
+		p.m_sDriver = "limp";
+		m_fT = 0;
+		m_fNetW = 0;
+		m_fStrength = 0;
+		m_fNet0 = 0;
+		m_fStr0 = 0;
+		m_bNetOff = true;
+	}
+
 	//! STALE (still for a while): skip what is left of the net's hold
 	void Hurry()
 	{

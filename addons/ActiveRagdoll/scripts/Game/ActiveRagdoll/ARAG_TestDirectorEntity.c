@@ -129,7 +129,7 @@ class ARAG_TestDirectorEntity : GenericEntity
 
 	protected int m_iSkinOrder = 0;	// not exposed for now
 
-	[Attribute("0", UIWidgets.ComboBox, "Replace: what happens to the soldier at 2 s", category: "Ragdoll", enums: { new ParamEnum("Wounded (taken over standing, keeps rifle)", "0"), new ParamEnum("Killed (the game kills him, ours takes over limp)", "1"), new ParamEnum("Standing (taken over upright)", "2"), new ParamEnum("NET TEST (the net on 7 soldiers - standing and walking starts, recorded to $profile:ARAG_Tests/<Test name>)", "7"), new ParamEnum("PLAYBACK (replays $profile:ARAG_Tests/<Test name> on skinned soldiers, looping)", "8"), new ParamEnum("JITTER LAB (Python drives it: jobs in $profile:ARAG_JitterLab - run jitterlab.py)", "6"), new ParamEnum("POSETEST (our solver: each Featherstone pose on its own soldier, plus the show of all of them)", "9"), new ParamEnum("TEST SUITE (menu: every test, its settings, run one / a suite / all; then: python release_test.py --eval latest)", "10"), new ParamEnum("FATE DESIGN (how soldiers go down: rules, fates, designed poses + reaches; play them out, save to the game)", "11"), new ParamEnum("JOINT DESIGN (joint limits by eye on a floating soldier: pick a joint and a limit, he holds it; save to the skeleton's joint file)", "12") })]
+	[Attribute("0", UIWidgets.ComboBox, "Replace: what happens to the soldier at 2 s", category: "Ragdoll", enums: { new ParamEnum("Wounded (taken over standing, keeps rifle)", "0"), new ParamEnum("Killed (the game kills him, ours takes over limp)", "1"), new ParamEnum("Standing (taken over upright)", "2"), new ParamEnum("NET TEST (the net on 7 soldiers - standing and walking starts, recorded to $profile:ARAG_Tests/<Test name>)", "7"), new ParamEnum("PLAYBACK (replays $profile:ARAG_Tests/<Test name> on skinned soldiers, looping)", "8"), new ParamEnum("JITTER LAB (Python drives it: jobs in $profile:ARAG_JitterLab - run jitterlab.py)", "6"), new ParamEnum("POSETEST (our solver: each Featherstone pose on its own soldier, plus the show of all of them)", "9"), new ParamEnum("TEST SUITE (menu: every test, its settings, run one / a suite / all; then: python release_test.py --eval latest)", "10"), new ParamEnum("FATE DESIGN (how soldiers go down: rules, fates, designed poses + reaches; play them out, save to the game)", "11"), new ParamEnum("JOINT DESIGN (joint limits by eye on a floating soldier: pick a joint and a limit, he holds it; save to the skeleton's joint file)", "12"), new ParamEnum("INCAP PROBE (vanilla vs ours through unconscious -> wake-up, every phase logged to $profile:ARAG_Tests/incap_probe.txt)", "13") })]
 	protected int m_iRagReplaceMode;
 
 	[Attribute("1", UIWidgets.CheckBox, "OUR SOLVER: replaced ragdolls run on our Featherstone physics (exact joints, no jitter). Off = the old Bullet ragdoll", category: "Ragdoll")]
@@ -153,6 +153,39 @@ class ARAG_TestDirectorEntity : GenericEntity
 	[Attribute("2", UIWidgets.ComboBox, "LOG: what our ragdoll writes to the log (any scene this director is in)", category: "Ragdoll", enums: { new ParamEnum("None", "0"), new ParamEnum("Lite (one line per take-over / death / wake-up / knockdown, and errors)", "1"), new ParamEnum("Verbose (everything: bodies, joints, solver traces, hits)", "2") })]
 	protected int m_iLog;
 
+	[Attribute("1", UIWidgets.CheckBox, "HIT COLLIDERS FOLLOW OUR POSE: after posing his skin, his hit colliders are moved to it (GameAnimationUtils.AnimateColliders). Off = they stay in the take-over pose (head shots miss)", category: "Ragdoll")]
+	protected bool m_bAnimateColliders;
+
+	[Attribute("0", UIWidgets.CheckBox, "DEBUG: draw every character's HIT COLLIDERS (red head, yellow torso, blue arms, green legs), his head as drawn (white) and where bullets did damage (magenta, 4 s)", category: "Ragdoll")]
+	protected bool m_bDrawHitZones;
+
+	[Attribute("0", UIWidgets.CheckBox, "DEBUG: draw the RAGDOLL MANAGER's box round every character (green clear, red a vehicle in it: vanilla) and the vehicles near, swept along their velocity", category: "Ragdoll")]
+	protected bool m_bDrawManagerBoxes;
+
+	[Attribute("1", UIWidgets.CheckBox, "RAGDOLL MANAGER: a vehicle in a character's box (or about to reach it) -> the game's own ragdoll, not ours", category: "Ragdoll")]
+	protected bool m_bManagerVehicles;
+
+	[Attribute("3", UIWidgets.Slider, "RAGDOLL MANAGER: at most this many of OUR ragdolls running at once (the rest: the game's own). Priority: killed by us > near us > the rest", "1 10 1", category: "Ragdoll")]
+	protected int m_iManagerMaxOurs;
+
+	[Attribute("0.6", UIWidgets.Slider, "FRICTION of our ragdoll on the ground and objects (one value for every surface; the nets trained on 0.6 - 1.0)", "0.3 1.2 0.05", category: "Ragdoll")]
+	protected float m_fFriction;
+
+	[Attribute("1", UIWidgets.Slider, "MID-FALL HAND-OVER: our momentum passed to the game's ragdoll as damage effectors, force = link momentum x this (the GAME RAGDOLL log lines show its speed against ours: tune until they match)", "0 50 0.1", category: "Ragdoll")]
+	protected float m_fHandEffGain;
+
+	[Attribute("1", UIWidgets.CheckBox, "INCAPACITATED: once ours lies still, hand him back to the game LYING and still unconscious (the game plays its down pose and wake-up). Off = ours until he wakes, handed back standing (the game then replays its fall)", category: "Ragdoll")]
+	protected bool m_bHandBackDown;
+
+	[Attribute("1", UIWidgets.CheckBox, "HIT COLLIDERS FOLLOW HIM while ours: his physics stays in the collision world (not simulated, fire-geometry layers only) so it moves and tilts with him. Off = out of the world: colliders stay upright where he was taken over", category: "Ragdoll")]
+	protected bool m_bHitCollidersFollow;
+
+	[Attribute("0", UIWidgets.Slider, "CONTACT MARGIN (m): our ragdoll's floor and object surfaces this much further out (his mesh is bigger than our contact spheres). 0 = as trained", "0 0.15 0.005", category: "Ragdoll")]
+	protected float m_fContactMargin;
+
+	[Attribute("0", UIWidgets.CheckBox, "DEBUG: draw OUR ragdoll's collision spheres (ground contact + self-collision): yellow torso, red head / neck, blue arms, green legs, white touching the ground; a panel lists each part's sphere radii", category: "Ragdoll")]
+	protected bool m_bDrawOurColliders;
+
 	[Attribute("1", UIWidgets.CheckBox, "TEST CAMERA + HUD in TEST SUITE / POSETEST: a camera that goes to the new spawns and orbits (J/L, I/K, U/O, P auto, C off), and a panel with what the test does and each ragdoll's state", category: "Ragdoll")]
 	protected bool m_bTestCam;
 
@@ -171,6 +204,7 @@ class ARAG_TestDirectorEntity : GenericEntity
 	protected ref ARAG_ReleaseRun m_ReleaseRun;
 	protected ref ARAG_TestMenu m_TestMenu;
 	protected ref ARAG_FateDesign m_FateDesign;
+	protected ref ARAG_IncapProbe m_IncapProbe;
 
 	protected bool m_bRagReplaceVanilla = true;	// tuned, hidden
 
@@ -357,6 +391,11 @@ class ARAG_TestDirectorEntity : GenericEntity
 			m_FateDesign.Update(timeSlice);
 			return;
 		}
+		if (m_IncapProbe)
+		{
+			m_IncapProbe.Update(timeSlice);
+			return;
+		}
 		if (!m_aStance.IsEmpty())
 		{
 			UpdateStanceTest(timeSlice);
@@ -482,6 +521,13 @@ class ARAG_TestDirectorEntity : GenericEntity
 			// FATE DESIGN: the fate table and the pose library, edited and played out here
 			m_FateDesign = new ARAG_FateDesign();
 			m_FateDesign.Start(this);
+			return;
+		}
+		if (m_bRagReplace && m_iRagReplaceMode == 13)
+		{
+			// INCAP PROBE: the game's incapacitation sequence next to ours, logged phase by phase
+			m_IncapProbe = new ARAG_IncapProbe();
+			m_IncapProbe.Start(this);
 			return;
 		}
 		if (m_bRagReplace && m_iRagReplaceMode == 12)
@@ -868,6 +914,17 @@ class ARAG_TestDirectorEntity : GenericEntity
 		ARAG_RagdollSettings.s_bFate = m_bFate && !labRuns;
 		ARAG_RagdollSettings.s_iLog = m_iLog;
 		ARAG_RagdollSettings.s_bTestCam = m_bTestCam;
+		ARAG_RagdollSettings.s_bHandBackDown = m_bHandBackDown;
+		ARAG_RagdollSettings.s_bHitCollidersFollow = m_bHitCollidersFollow;
+		ARAG_RagdollSettings.s_fContactMargin = m_fContactMargin;
+		ARAG_RagdollSettings.s_fFriction = m_fFriction;
+		ARAG_RagdollSettings.s_bDrawOurColliders = m_bDrawOurColliders;
+		ARAG_RagdollSettings.s_bAnimateColliders = m_bAnimateColliders;
+		ARAG_HitDebug.s_bDraw = m_bDrawHitZones;
+		ARAG_RagdollManager.s_bDraw = m_bDrawManagerBoxes;
+		ARAG_RagdollManager.s_bVehicleCheck = m_bManagerVehicles;
+		ARAG_NetBudget.s_iMaxOurs = m_iManagerMaxOurs;
+		ARAG_RagdollSettings.s_fHandEffGain = m_fHandEffGain;
 		ARAG_FsAmpPolicy.ClearCache();
 	}
 

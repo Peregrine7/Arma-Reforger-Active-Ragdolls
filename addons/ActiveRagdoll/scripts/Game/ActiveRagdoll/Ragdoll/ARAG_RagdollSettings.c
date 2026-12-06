@@ -9,6 +9,36 @@ class ARAG_RagdollSettings
 	static bool s_bFeatherstone = true;		//!< replaced ragdolls switch to our Featherstone solver once taken over
 	static bool s_bFsBalance = true;		//!< TEST: every take-over (game deaths / hits too) balances with the net
 	static string s_sFsPolicy = "$profile:ARAG_FsStudentWalk_09RL1.txt";	//!< the shipped net (ARAG_Data; a $profile copy overrides it)
+	static bool s_bAnimateColliders = true;	//!< his HIT COLLIDERS follow our pose (GameAnimationUtils.AnimateColliders after posing the skin) - else they stay in the take-over pose
+	//! INCAPACITATED: once ours lies still (s_fHandBackStill s), hand him back to the game LYING, still unconscious.
+	//! The game then plays its own down -> wake-up (prone pose, 2 s get-up) with no fall of its own. Off: he stays
+	//! ours until he wakes and is handed back standing - the game then replays its whole ragdoll from standing
+	static bool s_bHandBackDown = true;
+	//! his HIT COLLIDERS while ours: his body stays in the COLLISION world (fire-geometry layers only) where he was
+	//! taken over - script cannot move it. His entity is PINNED to it and our pose (position + tilt) goes into his
+	//! bones, so the colliders (bones on that body) are where he is drawn. Off: his physics is out of the world
+	//! (NONE) and his entity follows our pelvis - colliders stay upright at the take-over
+	static bool s_bHitCollidersFollow = true;
+	//! LYING HAND-BACK: our pose stays on his bones until the GAME's ragdoll has started (it starts from his bone
+	//! pose - cleared at once, that was the standing pose frozen at the take-over), at most this long
+	static float s_fHandOverMax = 1.0;
+	//! MID-FALL hand-over: our momentum goes to the game's ragdoll as its own damage EFFECTORS
+	//! (CharacterAnimationComponent.AddRagdollEffectorDamage, applied when its ragdoll starts), one per link:
+	//! force = link momentum (kg m/s) x this. Units of the engine's "force" unknown - calibrate with the watch log
+	static float s_fHandEffGain = 1.0;
+	static float s_fHandEffRadius = 0.2;	//!< m, each effector's reach
+	static float s_fHandEffLife = 0.2;		//!< s the effectors wait for the ragdoll
+	static bool s_bHandOverWatch = true;	//!< log the game's ragdoll against ours for 0.5 s after a mid-fall hand-over
+	//! m: in game our contact surfaces sit this much further out - the terrain is this much higher, object
+	//! surfaces this much further out along their normal (his mesh is bigger than our contact spheres: limbs sank
+	//! into the ground and walls). The net's height input is measured from the raised floor, as in training
+	static float s_fContactMargin = 0;
+	static float s_fFriction = 0.6;	//!< our solver's friction (terrain and objects alike; the nets trained on 0.6 - 1.0)
+	static bool s_bDrawOurColliders = false;
+	static bool s_bRagdollsCollide = true;	//!< our ragdolls collide with each other: solver sphere against solver sphere (not via the proxies)
+	static float s_fRagRagBeta = 0.15;		//!< ragdoll vs ragdoll: share of the overlap pushed out per step
+	static float s_fRagRagVmax = 1.0;		//!< ragdoll vs ragdoll: the fastest the overlap is pushed apart (m/s) - no launching
+	static float s_fHandBackStill = 2.0;
 	static bool s_bTestCam = true;		//!< test modes: the test camera (follows the spawns, orbits) and the HUD
 	static bool s_bFallNet = false;		//!< the walk / crouch net losing him hands over to the FALL net (soft landing) - none for the symmetric model yet
 	static string s_sFallPolicy = "$profile:ARAG_FsFallSym.txt";

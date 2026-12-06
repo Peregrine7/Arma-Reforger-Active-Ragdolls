@@ -136,6 +136,7 @@ class ARAG_FsRagdoll
 	bool m_bTerrain;		//!< follow the TERRAIN under each sphere (height + slope) instead of the flat plane
 	bool m_bFlat;			//!< the training's ground: a flat plane at local y 0 (contacts at m_fGround, the net's height above 0) - the eval replay
 	float m_fSkin = 0.003;	//!< our contact surface this far above the real ground
+	float m_fMargin;		//!< GAME only (ARAG_RagdollSettings.s_fContactMargin): the floor and object surfaces this much further out. 0 = as trained
 	bool m_bWorld;			//!< world-object contacts on (ARAG_FsWorld fills them)
 	static float WORLD_K = 0.5;		//!< world-object contact stiffness, x the ground's
 	static float WORLD_C = 1.5;		//!< ...and damping, x the ground's (well damped: planes come from the engine a step late)
@@ -426,8 +427,8 @@ class ARAG_FsRagdoll
 	{
 		float gy = GroundY(pLocal);
 		if (m_bSupport && m_fSupportY > gy)
-			return m_fSupportY + vector.Dot(Vector(-m_vSupportN[0], 0, -m_vSupportN[2]) / Math.Max(m_vSupportN[1], 0.3), pLocal - m_aL[0].m_vP);
-		return gy;
+			return m_fSupportY + m_fMargin + vector.Dot(Vector(-m_vSupportN[0], 0, -m_vSupportN[2]) / Math.Max(m_vSupportN[1], 0.3), pLocal - m_aL[0].m_vP);
+		return gy + m_fMargin;
 	}
 
 	vector GroundNormal(vector pLocal)
@@ -981,6 +982,134 @@ class ARAG_FsRagdoll
 		l.m_vImpT = l.m_vImpT + Cr(arm, F);
 	}
 
+	//! the whole body's centre-of-mass velocity (world, m/s)
+	vector ComVelocity()
+	{
+		vector p = vector.Zero;
+		float m = 0;
+		foreach (ARAG_FsLink l : m_aL)
+		{
+			p = p + MV(l.m_R, l.m_vVl + Cr(l.m_vVw, l.m_vCom)) * l.m_fMass;
+			m += l.m_fMass;
+		}
+		if (m <= 0)
+			return vector.Zero;
+		return p / m;
+	}
+
+	//! RAGDOLL vs RAGDOLL: a's contact spheres against b's, when their bounding boxes overlap. Per touching link
+	//! pair only the deepest sphere pair; equal and opposite impulses that bring the two points apart at most
+	//! vmax (an approach is stopped, the overlap eased out at beta per step - never a launch). A side that does
+	//! not move (bMoves false: asleep) is a wall: only the other is pushed. Returns the impulse total (N s)
+	static float CollidePair(ARAG_FsRagdoll a, ARAG_FsRagdoll b, bool aMoves, bool bMoves, float beta, float vmax)
+	{
+		if (!a || !b || a == b || (!aMoves && !bMoves))
+			return 0;
+		int na = a.m_aL.Count();
+		int nb = b.m_aL.Count();
+		// the bounding boxes of the two bodies (link bounding spheres, world)
+		array<vector> ca = {};
+		array<vector> cb = {};
+		vector amn = Vector(100000, 100000, 100000);
+		vector amx = Vector(-100000, -100000, -100000);
+		vector bmn = Vector(100000, 100000, 100000);
+		vector bmx = Vector(-100000, -100000, -100000);
+		for (int i = 0; i < na; i++)
+		{
+			ARAG_FsLink l = a.m_aL[i];
+			vector c = a.m_vOrigin + l.m_vP + MV(l.m_R, l.m_vBc);
+			ca.Insert(c);
+			for (int x = 0; x < 3; x++)
+			{
+				amn[x] = Math.Min(amn[x], c[x] - l.m_fBr);
+				amx[x] = Math.Max(amx[x], c[x] + l.m_fBr);
+			}
+		}
+		for (int j = 0; j < nb; j++)
+		{
+			ARAG_FsLink m = b.m_aL[j];
+			vector d = b.m_vOrigin + m.m_vP + MV(m.m_R, m.m_vBc);
+			cb.Insert(d);
+			for (int y = 0; y < 3; y++)
+			{
+				bmn[y] = Math.Min(bmn[y], d[y] - m.m_fBr);
+				bmx[y] = Math.Max(bmx[y], d[y] + m.m_fBr);
+			}
+		}
+		for (int z = 0; z < 3; z++)
+		{
+			if (amx[z] < bmn[z] || bmx[z] < amn[z])
+				return 0;
+		}
+		float total = 0;
+		for (int ia = 0; ia < na; ia++)
+		{
+			ARAG_FsLink la = a.m_aL[ia];
+			if (la.m_aCp.Count() == 0)
+				continue;
+			for (int ib = 0; ib < nb; ib++)
+			{
+				ARAG_FsLink lb = b.m_aL[ib];
+				if (lb.m_aCp.Count() == 0)
+					continue;
+				float rr = la.m_fBr + lb.m_fBr;
+				if (vector.DistanceSq(ca[ia], cb[ib]) > rr * rr)
+					continue;
+				// the deepest sphere pair of these two links
+				float best = 0;
+				int sa = -1;
+				int sb = -1;
+				vector bpa;
+				vector bpb;
+				for (int p = 0; p < la.m_aCp.Count(); p++)
+				{
+					vector pa = a.m_vOrigin + la.m_vP + MV(la.m_R, la.m_aCp[p]);
+					for (int q = 0; q < lb.m_aCp.Count(); q++)
+					{
+						vector pb = b.m_vOrigin + lb.m_vP + MV(lb.m_R, lb.m_aCp[q]);
+						float pen = la.m_aCr[p] + lb.m_aCr[q] - vector.Distance(pa, pb);
+						if (pen > best)
+						{
+							best = pen;
+							sa = p;
+							sb = q;
+							bpa = pa;
+							bpb = pb;
+						}
+					}
+				}
+				if (sa < 0)
+					continue;
+				vector dv = bpa - bpb;
+				float dist = dv.Length();
+				vector nrm = vector.Up;
+				if (dist > 0.000001)
+					nrm = dv / dist;	// from b to a
+				vector va = MV(la.m_R, la.m_vVl + Cr(la.m_vVw, la.m_aCp[sa]));
+				vector vb = MV(lb.m_R, lb.m_vVl + Cr(lb.m_vVw, lb.m_aCp[sb]));
+				float vn = vector.Dot(va - vb, nrm);		// > 0: already parting
+				float want = Math.Min(best * beta / a.m_fH, vmax);
+				float dvn = want - vn;
+				if (dvn <= 0)
+					continue;
+				// the two links' masses (a side that does not move: a wall)
+				float inv = 0;
+				if (aMoves)
+					inv += 1.0 / Math.Max(la.m_fMass, 0.1);
+				if (bMoves)
+					inv += 1.0 / Math.Max(lb.m_fMass, 0.1);
+				float J = dvn / inv;
+				vector pt = (bpa + bpb) * 0.5;
+				if (aMoves)
+					a.AddImpulse(ia, pt, nrm * J);
+				if (bMoves)
+					b.AddImpulse(ib, pt, nrm * -J);
+				total += J;
+			}
+		}
+		return total;
+	}
+
 	//! the link whose contact spheres are nearest a world point
 	int NearestLink(vector pointW)
 	{
@@ -1379,11 +1508,11 @@ class ARAG_FsRagdoll
 				{
 					// the terrain under this sphere: height, and its slope only when close
 					float gy = GroundY(pw);
-					d = gy + m_fSkin - (pw[1] - l.m_aCr[ci]);
+					d = gy + m_fSkin + m_fMargin - (pw[1] - l.m_aCr[ci]);
 					if (d > -0.05)
 					{
 						gn = GroundNormal(pw);
-						d = l.m_aCr[ci] - vector.Dot(gn, pw - Vector(pw[0], gy + m_fSkin, pw[2]));
+						d = l.m_aCr[ci] - vector.Dot(gn, pw - Vector(pw[0], gy + m_fSkin + m_fMargin, pw[2]));
 					}
 				}
 				if (d <= 0)
@@ -1980,6 +2109,46 @@ class ARAG_FsRagdoll
 	}
 
 	//! debug drawing: contact spheres (the body shapes), bones, joints
+	//! DEBUG: our collision spheres (ground contact + self-collision) coloured by body part, see-through;
+	//! white = touching the ground. A panel lists each part's spheres (radius, cm)
+	void DrawColliders(bool panel)
+	{
+		ShapeFlags fl = ShapeFlags.ONCE | ShapeFlags.WIREFRAME | ShapeFlags.NOZBUFFER;
+		if (panel)
+			DbgUI.Begin("OUR COLLIDERS (solver spheres, radius cm)", 900, 420);
+		foreach (ARAG_FsLink l : m_aL)
+		{
+			int col = PartColor(l.m_sName);
+			string radii = "";
+			for (int ci = 0; ci < l.m_aCp.Count(); ci++)
+			{
+				int c = col;
+				if (ci < l.m_aHas.Count() && l.m_aHas[ci])
+					c = 0xFFFFFFFF;
+				Shape.CreateSphere(c, fl, m_vOrigin + l.m_vP + MV(l.m_R, l.m_aCp[ci]), l.m_aCr[ci]);
+				radii += " " + Math.Round(l.m_aCr[ci] * 100).ToString();
+			}
+			if (panel)
+				DbgUI.Text(string.Format("%1: %2 spheres:%3", l.m_sName, l.m_aCp.Count(), radii));
+		}
+		if (panel)
+		{
+			DbgUI.Text(string.Format("self-collision: %1 link pairs", SelfPairs()));
+			DbgUI.End();
+		}
+	}
+
+	protected static int PartColor(string n)
+	{
+		if (n == "head" || n == "neck")
+			return 0xFFFF4040;
+		if (n.Contains("spine") || n == "pelvis" || n == "chest")
+			return 0xFFFFD040;
+		if (n.Contains("Arm") || n.Contains("hand") || n.Contains("clavicle") || n.Contains("Hand") || n.Contains("Clav"))
+			return 0xFF40A0FF;
+		return 0xFF40E060;
+	}
+
 	void Draw()
 	{
 		ShapeFlags fl = ShapeFlags.ONCE | ShapeFlags.WIREFRAME | ShapeFlags.NOZBUFFER;

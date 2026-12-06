@@ -477,6 +477,69 @@ class ARAG_RagdollEntity : GenericEntity
 	protected IEntity m_SkinSoldier;		//!< soldier used as the skin (if any)
 	protected bool m_bHadSoldier;			//!< a soldier skin was attached (gone = delete ourselves)
 	protected SimulationState m_eSoldierSim = SimulationState.SIMULATION;	//!< his physics state before we took over
+	protected int m_iSoldierLayer = -1;		//!< his physics layers before we took over (-1 = not changed)
+	protected bool m_bDriveSoldierPhysics;	//!< his physics body is driven to his entity every frame (hit colliders follow)
+	protected bool m_bSoldierKinematic;
+	protected ref array<int> m_aSoldierGeomLayer = {};
+	static float s_fBigShape = 1.0;	//!< m: a hit-zone shape whose bounds' diagonal is longer than this is a whole-body one (switched off while ours)	//!< his shapes' layers before the take-over (restored on release)
+
+	//! per shape of his body: hit colliders -> fire layers only, everything else -> none. Returns a summary
+	protected string SoldierShapesForHits(IEntity soldier, Physics sp, int fire)
+	{
+		array<int> hitIds = {};
+		SCR_CharacterDamageManagerComponent dm = SCR_CharacterDamageManagerComponent.Cast(soldier.FindComponent(SCR_CharacterDamageManagerComponent));
+		if (dm)
+		{
+			array<HitZone> zones = {};
+			dm.GetAllHitZones(zones);
+			array<int> ids = {};
+			foreach (HitZone z : zones)
+			{
+				ids.Clear();
+				z.GetColliderIDs(ids);
+				foreach (int id : ids)
+					hitIds.Insert(id);
+			}
+		}
+		// each shape's own layers BEFORE anything changes (the body's mask is applied to every shape)
+		m_aSoldierGeomLayer.Clear();
+		for (int r = 0; r < sp.GetNumGeoms(); r++)
+			m_aSoldierGeomLayer.Insert(sp.GetGeomInteractionLayer(r));
+		sp.SetInteractionLayer(m_iSoldierLayer & fire);
+		int nHit = 0;
+		string off = "";
+		for (int i = 0; i < sp.GetNumGeoms(); i++)
+		{
+			int was = m_aSoldierGeomLayer[i];
+			vector gmn, gmx;
+			sp.GetGeomWorldBounds(i, gmn, gmx);
+			float size = vector.Distance(gmn, gmx);
+			if (hitIds.Find(i) >= 0 && size > s_fBigShape)
+			{
+				// a whole-body shape (on his root, not a bone): it stays where he was taken over - off
+				sp.SetGeomInteractionLayer(i, 0);
+				off += string.Format(" %1(%2, BIG %3 m)", sp.GetGeomName(i), was, Math.Round(size * 100) * 0.01);
+				continue;
+			}
+			if (hitIds.Find(i) >= 0)
+			{
+				int keep = was & fire;
+				if (keep == 0)
+					keep = EPhysicsLayerDefs.FireGeometry;
+				sp.SetGeomInteractionLayer(i, keep);
+				nHit++;
+			}
+			else
+			{
+				sp.SetGeomInteractionLayer(i, 0);
+				off += string.Format(" %1(%2)", sp.GetGeomName(i), was);
+			}
+		}
+		return string.Format("%1 hit colliders kept, switched off:%2", nHit, off);
+	}
+	protected int m_iBodyFollowLog;
+	protected vector m_aFreeEnt[4];		//!< pinned: his entity transform if it followed our pelvis (hand-back)
+	protected bool m_bFreeEnt;
 	// pending take-over of a game character (ReplaceCharacter)
 	protected IEntity m_Pending;
 	protected bool m_bPendingWait;			//!< wait for the game's own ragdoll first
@@ -650,7 +713,8 @@ class ARAG_RagdollEntity : GenericEntity
 	{
 		if (!m_Fs || m_bDead)
 			return false;
-		Rouse();
+		if (!Rouse())
+			return true;	// no room to wake (the manager's cap): he stays asleep, the push is dropped (it would pile up)
 		ApplyHit(h);
 		return true;
 	}
@@ -860,6 +924,7 @@ class ARAG_RagdollEntity : GenericEntity
 			{
 				ARAG_KnockWatch.Ignore(ch, ARAG_KnockWatch.IGNORE_AFTER);
 				sc.GetCharacterController().Ragdoll();
+				sc.GetCharacterController().RefreshRagdoll(0);	// no fall of its own: straight to the lying pose, then up
 			}
 		}
 	}
@@ -1027,14 +1092,126 @@ class ARAG_RagdollEntity : GenericEntity
 		ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] asleep (%2)", m_sTag, ARAG_NetBudget.Summary()), LogLevel.NORMAL);
 	}
 
-	void Rouse()
+	//! our solver is in the world and steps (asleep: still in the world, frozen)
+	protected bool SolverIn()
+	{
+		return m_Fs && !m_bFsFailed && !m_bHandOver && !m_bDead && m_bBuilt;
+	}
+
+	//! RAGDOLL vs RAGDOLL, called before each of OUR solver steps (so only while we are awake): solver spheres
+	//! against solver spheres. Each pair once per step: two awake ones -> the one earlier in the list; awake vs
+	//! asleep -> the awake one (the sleeper takes no steps). Asleep = a wall, unless the push on it is a real
+	//! one (then it wakes and is pushed too)
+	protected void CollideOthers()
+	{
+		if (!SolverIn())
+			return;
+		int me = s_aRags.Find(this);
+		if (me < 0)
+			return;
+		for (int i = 0; i < s_aRags.Count(); i++)
+		{
+			if (i == me)
+				continue;
+			ARAG_RagdollEntity o = s_aRags[i];
+			if (!o || !o.SolverIn())
+				continue;
+			if (i < me && !o.m_bAsleep)
+				continue;	// the earlier awake one did this pair
+			bool meMoves = !m_bAsleep;
+			bool oMoves = !o.m_bAsleep;
+			if (!meMoves && !oMoves)
+				continue;
+			float J = ARAG_FsRagdoll.CollidePair(m_Fs, o.m_Fs, meMoves, oMoves, ARAG_RagdollSettings.s_fRagRagBeta, ARAG_RagdollSettings.s_fRagRagVmax);
+			// a real push on a sleeper (over ~2 kg m/s): it wakes; it is pushed from the next frame
+			if (J > 2.0)
+			{
+				if (!meMoves)
+					Rouse();
+				if (!oMoves)
+					o.Rouse();
+			}
+		}
+	}
+
+	bool m_bManaged;			//!< a game take-over (the manager's): counts toward ARAG_NetBudget.s_iMaxOurs
+	float m_fPriority = 1000000;		//!< the manager's priority (lower = more important)
+	string m_sPriority = "-";
+	float m_fAdoptT;			//!< when the manager took him (world time, s)
+
+	//! s since the manager took him
+	float Age()
+	{
+		return ARAG_Hits.Now() - m_fAdoptT;
+	}
+	protected float m_fRoomLogT = -10;
+
+	//! BUMPED by the manager: limp (no net, no fate, no pose) - stays ours, off the cap (ARAG_NetBudget.s_iMaxLimp)
+	bool m_bBumped;
+
+	bool CanBump()
+	{
+		return !m_bBumped && !m_bHandOver && m_Fs && !m_bFsFailed;
+	}
+
+	//! limp from now on (the game's ragdoll can't take our pose over - the manager's bump is this instead)
+	bool GoLimp(string why)
+	{
+		if (!CanBump())
+			return false;
+		m_bBumped = true;
+		if (m_Fate)
+			m_Fate.ForceLimp();
+		m_FsPose = null;
+		if (m_FsAmp)
+		{
+			m_FsAmp.m_bNetOff = true;
+			m_FsAmp.m_fStrength = 0;
+		}
+		ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] BUMPED, limp: %2", m_sTag, why), LogLevel.WARNING);
+		return true;
+	}
+
+	//! can go to vanilla now (ToVanilla): our solver runs on his soldier
+	bool CanVanilla()
+	{
+		return !m_bHandOver && m_SkinSoldier && m_Fs && !m_bFsFailed;
+	}
+
+	//! awake or taking over (counts toward the cap)
+	bool Runs()
+	{
+		return !m_bAsleep && !m_bHandOver && !m_bDead;
+	}
+
+	//! wake (true = awake). A managed one wakes only if there is room among the running ones
+	bool Rouse()
 	{
 		if (!m_bAsleep)
-			return;
+			return true;
+		if (m_bManaged)
+		{
+			string why;
+			bool room;
+			if (m_bBumped)
+				room = ARAG_NetBudget.LimpRoom(this, why);
+			else
+				room = ARAG_NetBudget.MakeRoom(m_fPriority, this, why);
+			if (!room)
+			{
+				if (ARAG_Hits.Now() - m_fRoomLogT > 2)
+				{
+					m_fRoomLogT = ARAG_Hits.Now();
+					ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] stays asleep: %2 (he is %3)", m_sTag, why, m_sPriority), LogLevel.NORMAL);
+				}
+				return false;
+			}
+		}
 		m_bAsleep = false;
 		m_fStillT = 0;
 		if (m_FsWorld && !m_bFsFailed)
 			SetProxies(true);
+		return true;
 	}
 
 	protected static string PendingLabel(bool waitForGame, bool dead)
@@ -1071,8 +1248,201 @@ class ARAG_RagdollEntity : GenericEntity
 			rag.Release();
 	}
 
-	protected void Release()
+	//! INCAPACITATED and lying still: back to the game while he is still unconscious (ARAG_RagdollSettings
+	//! .s_bHandBackDown). The probe showed the game's down -> wake-up is only DEFERRED while ours has him: it waits
+	//! for his animation and starts its own ragdoll the moment it is back. Handed back lying, that ragdoll is cut
+	//! at once (RefreshRagdoll(0) before it starts) and blends into the lying pose; the wake is then the game's
+	protected float m_fHandBackLogT;
+	protected bool CheckHandBackDown()
 	{
+		string no = HandBackBlock();
+		if (!no.IsEmpty())
+		{
+			// lying still but kept: say why (once a second)
+			if (m_fStillT > 1.0 && m_fFsT - m_fHandBackLogT > 1.0)
+			{
+				m_fHandBackLogT = m_fFsT;
+				ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] still %2 s, NOT handed back lying: %3", m_sTag, Math.Round(m_fStillT * 10) * 0.1, no), LogLevel.WARNING);
+			}
+			return false;
+		}
+		ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] incapacitated and still %2 s: handed back LYING, still unconscious (the game plays down -> wake-up)", m_sTag, Math.Round(m_fStillT * 10) * 0.1), LogLevel.WARNING);
+		Release(true);
+		return true;
+	}
+
+	//! empty = hand back lying now; else what stops it
+	protected string HandBackBlock()
+	{
+		if (!ARAG_RagdollSettings.s_bHandBackDown)
+			return "switched off (director)";
+		if (m_bTakeDead)
+			return "dead";
+		if (m_bKnock)
+			return "a knockdown";
+		if (!m_SkinSoldier)
+			return "no soldier";
+		if (m_bFsFailed)
+			return "solver failed";
+		if (!m_bAsleep && m_fStillT < ARAG_RagdollSettings.s_fHandBackStill)
+			return "not still long enough";
+		if (m_FsWorld && m_FsWorld.m_bWater)
+			return "in water";
+		if (!Supported())
+			return string.Format("not supported (ground force %1 N)", Math.Round(m_Fs.m_vForce[1]));
+		SCR_ChimeraCharacter sc = SCR_ChimeraCharacter.Cast(m_SkinSoldier);
+		if (!sc || !sc.GetCharacterController())
+			return "no controller";
+		if (sc.GetCharacterController().GetLifeState() != ECharacterLifeState.INCAPACITATED)
+			return "life state " + typename.EnumToString(ECharacterLifeState, sc.GetCharacterController().GetLifeState());
+		return "";
+	}
+
+	//! TO VANILLA NOW, mid-fall or lying, dead or alive (the manager bumping him for a more important one): the
+	//! game's ragdoll starts from our pose, as the lying hand-back does, but its fall is NOT cut. False = can't
+	bool ToVanilla(string why)
+	{
+		if (m_bHandOver || !m_SkinSoldier || !m_Fs || m_bFsFailed)
+			return false;
+		ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] TO VANILLA mid-fall: %2 (%3)", m_sTag, why, StateLine()), LogLevel.WARNING);
+		Release(false, true);
+		return true;
+	}
+
+	//! MID-FALL: each link's momentum as a ragdoll damage effector (his local space: after Upright)
+	protected void HandEffectors(IEntity ch)
+	{
+		CharacterAnimationComponent ca = CharacterAnimationComponent.Cast(ch.FindComponent(CharacterAnimationComponent));
+		if (!ca || !m_Fs || m_bFsFailed)
+			return;
+		int n = 0;
+		float total = 0;
+		for (int i = 0; i < m_Fs.m_aL.Count(); i++)
+		{
+			ARAG_FsLink l = m_Fs.m_aL[i];
+			vector v = ARAG_FsRagdoll.MV(l.m_R, l.m_vVl + ARAG_FsRagdoll.Cr(l.m_vVw, l.m_vCom));
+			float sp = v.Length();
+			if (sp < 0.05 || !ARAG_FsWorld.Sane(v, 100))
+				continue;
+			float f = l.m_fMass * sp * ARAG_RagdollSettings.s_fHandEffGain;
+			vector posLS = ch.CoordToLocal(m_Fs.ComWorld(i));
+			vector dirLS = ch.VectorToLocal(v / sp);
+			ca.AddRagdollEffectorDamage(posLS, dirLS, f, ARAG_RagdollSettings.s_fHandEffRadius, ARAG_RagdollSettings.s_fHandEffLife);
+			n++;
+			total += f;
+		}
+		vector cv = m_Fs.ComVelocity();
+		vector eup = ch.VectorToParent(vector.Up);
+		ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] mid-fall hand-over: %2 effectors, total force %3 (gain %4); our velocity %5 m/s %6, his entity tilted? up y %7",
+			m_sTag, n, Math.Round(total * 10) * 0.1, ARAG_RagdollSettings.s_fHandEffGain, Math.Round(cv.Length() * 100) * 0.01, Vec(cv), Math.Round(eup[1] * 100) * 0.01), LogLevel.WARNING);
+	}
+
+	// WATCH: the game's ragdoll against ours after a mid-fall hand-over (its pose / speed: did it take ours?)
+	protected float m_fWatchT = -1;
+	protected int m_iWatchStep;
+	protected vector m_vWatchC;
+	protected float m_fWatchCT;
+
+	//! his animated bones against our links (frozen at the hand-over): mean cm off; c = the bones' centre, n = count
+	protected float BoneOff(IEntity ch, out vector c, out int n)
+	{
+		c = vector.Zero;
+		n = 0;
+		Animation anim = ch.GetAnimation();
+		if (!anim || !m_Fs)
+			return -1;
+		float offSum = 0;
+		vector bm[4];
+		foreach (string bn : m_aSkinBones)
+		{
+			int bid = anim.GetBoneIndex(bn);
+			if (bid == -1 || !anim.GetBoneMatrix(bid, bm))
+				continue;
+			vector bw = ch.CoordToParent(bm[3]);
+			c = c + bw;
+			n++;
+			float best = 1e9;
+			for (int i = 0; i < m_Fs.m_aL.Count(); i++)
+				best = Math.Min(best, vector.Distance(bw, m_Fs.ComWorld(i)));
+			offSum += best;
+		}
+		if (n == 0)
+			return -1;
+		c = c / n;
+		return offSum / n * 100;
+	}
+
+	protected static string Vec(vector v)
+	{
+		return string.Format("(x %1, y %2, z %3)", Math.Round(v[0] * 100) * 0.01, Math.Round(v[1] * 100) * 0.01, Math.Round(v[2] * 100) * 0.01);
+	}
+
+	//! (his ANIMATED bones, which the game's ragdoll drives - CharacterAnimationComponent.GetRagdollBone crashed the
+	//! engine: a null read on its first call, just after the ragdoll started)
+	protected void WatchGameRagdoll(IEntity ch)
+	{
+		Animation anim = ch.GetAnimation();
+		if (!anim)
+			return;
+		array<float> marks = {0, 0.05, 0.1, 0.25, 0.5};
+		if (m_iWatchStep >= marks.Count() || m_fWatchT < marks[m_iWatchStep])
+			return;
+		m_iWatchStep++;
+		// his game ragdoll bones
+		vector c;
+		int n;
+		float off = BoneOff(ch, c, n);
+		if (n == 0)
+		{
+			ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] GAME RAGDOLL t %2 s: no bones readable", m_sTag, Math.Round(m_fWatchT * 100) * 0.01), LogLevel.WARNING);
+			return;
+		}
+		// ours, as handed over
+		vector oc = vector.Zero;
+		float om = 0;
+		for (int k = 0; k < m_Fs.m_aL.Count(); k++)
+		{
+			oc = oc + m_Fs.ComWorld(k) * m_Fs.m_aL[k].m_fMass;
+			om += m_Fs.m_aL[k].m_fMass;
+		}
+		oc = oc / Math.Max(om, 0.001);
+		vector ov = m_Fs.ComVelocity();
+		string spd = "-";
+		if (m_iWatchStep > 1 && m_fWatchT - m_fWatchCT > 0.001)
+		{
+			vector gv = (c - m_vWatchC) / (m_fWatchT - m_fWatchCT);
+			spd = string.Format("%1 m/s %2", Math.Round(gv.Length() * 100) * 0.01, Vec(gv));
+		}
+		m_vWatchC = c;
+		m_fWatchCT = m_fWatchT;
+		ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] GAME RAGDOLL t %2 s: %3 bones, centre %4 m from ours, bones %5 cm from our links (mean), height %6 vs ours %7 | its speed %8 | ours at hand-over %9",
+			m_sTag, Math.Round(m_fWatchT * 100) * 0.01, n, Math.Round(vector.Distance(c, oc) * 100) * 0.01, Math.Round(off),
+			Math.Round(c[1] * 100) * 0.01, Math.Round(oc[1] * 100) * 0.01, spd, string.Format("%1 m/s %2", Math.Round(ov.Length() * 100) * 0.01, Vec(ov))), LogLevel.WARNING);
+	}
+
+	protected bool m_bHandFalling;		//!< the hand-over is mid-fall (ToVanilla): the game's ragdoll is kicked if it waits
+	protected bool m_bHandKicked;
+
+	//! the game's ragdoll on him, now (it may be pending: dead / unconscious start it when his animation is back)
+	protected static void KickGameRagdoll(IEntity ch)
+	{
+		SCR_ChimeraCharacter sc = SCR_ChimeraCharacter.Cast(ch);
+		if (!sc || !sc.GetCharacterController())
+			return;
+		CharacterAnimationComponent ca = CharacterAnimationComponent.Cast(ch.FindComponent(CharacterAnimationComponent));
+		if (ca && ca.IsRagdollActive())
+			return;
+		sc.GetCharacterController().Ragdoll();
+	}
+
+	protected void Release(bool lying = false, bool falling = false)
+	{
+		if (m_bHandOver)
+			return;		// already handed back lying: the hand-over finishes by itself
+		bool hold = lying || falling;	// our pose stays on his bones until the game's ragdoll has it
+		vector comVel = vector.Zero;
+		if (falling && m_Fs && !m_bFsFailed)
+			comVel = m_Fs.ComVelocity();
 		// our solver stops here (the bodies go with DeleteLater); the game's animation and controller take him back
 		m_FsAmp = null;
 		m_Fate = null;
@@ -1084,25 +1454,21 @@ class ARAG_RagdollEntity : GenericEntity
 		if (ch)
 		{
 			// overrides back to identity (convention 0: final = base * delta)
-			Animation anim = ch.GetAnimation();
-			int si = m_aSkins.Find(ch);
-			if (anim && si >= 0)
-			{
-				int nb = m_aSkinBones.Count();
-				vector ident[4];
-				Math3D.MatrixIdentity4(ident);
-				for (int k = 0; k < nb; k++)
-				{
-					int id = m_aSkinIds[si * nb + k];
-					if (id != -1)
-						anim.SetBoneMatrix(ch, id, ident);
-				}
-				m_aSkins.Remove(si);
-			}
+			// LYING: kept until the game's ragdoll has started from them (HandOverFrame)
+			if (!hold)
+				ClearOverrides(ch);
 			// UPRIGHT again: while ours, his entity followed our pelvis (tilted, lying). The game's controller
 			// moves the entity as it is - left tilted, he glided along 'prone'. Same heading, on the ground
 			// (or the floor) under his pelvis
 			Upright(ch);
+			// LYING: the game's ragdoll is pending (he went unconscious while ours) and starts when his animation
+			// does - cut it before it starts, so it blends straight into the lying pose (no fall from standing)
+			SCR_ChimeraCharacter lsc = SCR_ChimeraCharacter.Cast(ch);
+			if (lying && lsc && lsc.GetCharacterController())
+				lsc.GetCharacterController().RefreshRagdoll(0);
+			// MID-FALL: our momentum, link by link, as effectors the game's ragdoll gets when it starts
+			if (falling)
+				HandEffectors(ch);
 			GenericComponent ac = GenericComponent.Cast(ch.FindComponent(CharacterAnimationComponent));
 			if (ac)
 				ac.Activate(ch);
@@ -1111,22 +1477,205 @@ class ARAG_RagdollEntity : GenericEntity
 				cc.Activate(ch);
 			ch.SetFlags(EntityFlags.ACTIVE, false);
 			Physics sp = ch.GetPhysics();
+			m_bDriveSoldierPhysics = false;
 			if (sp)
-				sp.ChangeSimulationState(m_eSoldierSim);
+			{
+				if (m_iSoldierLayer != -1)
+					sp.SetInteractionLayer(m_iSoldierLayer);
+				for (int gi = 0; gi < m_aSoldierGeomLayer.Count() && gi < sp.GetNumGeoms(); gi++)
+					sp.SetGeomInteractionLayer(gi, m_aSoldierGeomLayer[gi]);
+				m_aSoldierGeomLayer.Clear();
+				if (!m_bSoldierKinematic)
+					sp.EnableGravity(true);
+				SimulationState back = m_eSoldierSim;
+				if (back == SimulationState.NONE)
+					back = SimulationState.COLLISION;
+				sp.ChangeSimulationState(back);
+				sp.SetActive(ActiveState.ACTIVE);
+				// MID-FALL: his body carries our fall's velocity (the game's ragdoll may start from it)
+				if (falling && ARAG_FsWorld.Sane(comVel, 100))
+					sp.SetVelocity(comVel);
+				ARAG_Log.L(string.Format("[ActiveRagdoll] %1: his physics back to %2 (recorded at the take-over: %3), layers %4", ch, typename.EnumToString(SimulationState, back), typename.EnumToString(SimulationState, m_eSoldierSim), sp.GetInteractionLayer()), LogLevel.WARNING);
+			}
 			RestoreWeaponCollision();
 			// the game's ragdoll flag can still be up while he wakes: our knockdown watch must not grab him again
 			ARAG_KnockWatch.Ignore(ch, ARAG_KnockWatch.IGNORE_AFTER);
-			ARAG_Log.L(string.Format("[ActiveRagdoll] %1 woke up: returned to the game", ch), LogLevel.WARNING);
+			if (falling)
+			{
+				// alive (a knockdown): nothing pending - start the game's ragdoll ourselves. Dead / unconscious:
+				// pending, it starts with his animation (kicked from HandOverFrame if it does not)
+				SCR_ChimeraCharacter fsc = SCR_ChimeraCharacter.Cast(ch);
+				if (fsc && fsc.GetCharacterController() && fsc.GetCharacterController().GetLifeState() == ECharacterLifeState.ALIVE)
+					KickGameRagdoll(ch);
+				ARAG_Log.L(string.Format("[ActiveRagdoll] %1 returned to the game MID-FALL (velocity %2 m/s)", ch, Math.Round(comVel.Length() * 10) * 0.1), LogLevel.WARNING);
+			}
+			else if (lying)
+				ARAG_Log.L(string.Format("[ActiveRagdoll] %1 returned to the game lying, unconscious", ch), LogLevel.WARNING);
+			else
+				ARAG_Log.L(string.Format("[ActiveRagdoll] %1 woke up: returned to the game", ch), LogLevel.WARNING);
 		}
 		m_SkinSoldier = null;
 		m_bHadSoldier = false;
+		if (hold && ch && m_aSkins.Find(ch) >= 0)
+		{
+			m_bHandFalling = falling;
+			m_bHandKicked = false;
+			// HAND-OVER: our last pose stays on his bones (re-posed on his new, upright entity) until the game's
+			// ragdoll starts from it. Our bodies leave the world now (its ragdoll must not hit them)
+			m_bHandOver = true;
+			m_HandCh = ch;
+			m_fHandT = 0;
+			foreach (ARAG_RagBody hb : m_aBodies)
+			{
+				if (hb.m_Ent && hb.m_Ent.GetPhysics())
+					hb.m_Ent.GetPhysics().ChangeSimulationState(SimulationState.NONE);
+			}
+			UpdateSkin();
+			return;
+		}
 		DeleteLater();
+	}
+
+	//! DEBUG (HIT DEBUG): every shape of our bodies, its bounds (cyan), and the layers in use
+	void DrawBodyShapes()
+	{
+		ShapeFlags sf = ShapeFlags.ONCE | ShapeFlags.NOZBUFFER | ShapeFlags.WIREFRAME;
+		foreach (ARAG_RagBody b : m_aBodies)
+		{
+			if (!b.m_Ent || !b.m_Ent.GetPhysics())
+				continue;
+			Physics ph = b.m_Ent.GetPhysics();
+			if (ph.GetSimulationState() == SimulationState.NONE)
+				continue;
+			for (int i = 0; i < ph.GetNumGeoms(); i++)
+			{
+				vector mn, mx;
+				ph.GetGeomWorldBounds(i, mn, mx);
+				Shape.Create(ShapeType.BBOX, 0xFF20E0E0, sf, mn, mx);
+			}
+		}
+	}
+
+	int BodyLayers()
+	{
+		int l = 0;
+		foreach (ARAG_RagBody b : m_aBodies)
+		{
+			if (b.m_Ent && b.m_Ent.GetPhysics() && b.m_Ent.GetPhysics().GetSimulationState() != SimulationState.NONE)
+				l |= b.m_Ent.GetPhysics().GetInteractionLayer();
+		}
+		return l;
+	}
+
+	static ARAG_RagdollEntity s_DrawPanelRag;	//!< the one whose collider panel is shown (the first drawn)
+
+	protected bool m_bHandOver;		//!< handed back lying: our pose held on his bones until the game's ragdoll starts
+	protected IEntity m_HandCh;
+	protected float m_fHandT;
+
+	//! his bone overrides back to identity (convention 0: final = base * delta); he is no longer our skin
+	protected void ClearOverrides(IEntity ch)
+	{
+		Animation anim = ch.GetAnimation();
+		int si = m_aSkins.Find(ch);
+		if (!anim || si < 0)
+			return;
+		int nb = m_aSkinBones.Count();
+		vector ident[4];
+		Math3D.MatrixIdentity4(ident);
+		for (int k = 0; k < nb; k++)
+		{
+			int id = m_aSkinIds[si * nb + k];
+			if (id != -1)
+				anim.SetBoneMatrix(ch, id, ident);
+		}
+		m_aSkins.Remove(si);
+	}
+
+	//! HAND-OVER frame: hold our pose until the game's ragdoll is on (it took his bones), then let go
+	protected void HandOverFrame(float dt)
+	{
+		m_fHandT += dt;
+		IEntity ch = m_HandCh;
+		bool rag = false;
+		CharacterAnimationComponent ca;
+		if (ch)
+		{
+			ca = CharacterAnimationComponent.Cast(ch.FindComponent(CharacterAnimationComponent));
+			rag = ca && ca.IsRagdollActive();
+		}
+		if (m_fWatchT >= 0)
+		{
+			// WATCHING the game's ragdoll (mid-fall hand-over done)
+			m_fWatchT += dt;
+			if (ch && m_Fs)
+				WatchGameRagdoll(ch);
+			if (!ch || m_fWatchT > 0.55)
+			{
+				m_fWatchT = -1;
+				m_bHandOver = false;
+				m_HandCh = null;
+				DeleteLater();
+			}
+			return;
+		}
+		if (ch && m_bHandFalling && ARAG_RagdollSettings.s_bHandOverWatch)
+		{
+			vector hc;
+			int hn;
+			float hoff = BoneOff(ch, hc, hn);
+			vector et[4];
+			ch.GetWorldTransform(et);
+			vector eu = et[1];
+			ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] HAND-OVER t %2 s: his bones %3 cm from our links (mean; < 10 = our pose is on them), game ragdoll %4, his entity at %5 up y %6",
+				m_sTag, Math.Round(m_fHandT * 1000) * 0.001, Math.Round(hoff), rag, et[3], Math.Round(eu[1] * 100) * 0.01), LogLevel.WARNING);
+		}
+		if (ch && m_bHandFalling && !rag && !m_bHandKicked && m_fHandT > 0.1)
+		{
+			m_bHandKicked = true;
+			KickGameRagdoll(ch);
+			ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] mid-fall hand-over: the game's ragdoll had not started after %2 s - started it", m_sTag, Math.Round(m_fHandT * 100) * 0.01), LogLevel.WARNING);
+		}
+		if (!ch || rag || m_fHandT > ARAG_RagdollSettings.s_fHandOverMax)
+		{
+			if (ch)
+			{
+				ClearOverrides(ch);
+				ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] hand-over done after %2 s: %3", m_sTag, Math.Round(m_fHandT * 100) * 0.01,
+					BoolStr(rag, "the game's ragdoll started from our pose", "the game's ragdoll never started - our pose let go")), LogLevel.WARNING);
+			}
+			if (ch && ca && rag && m_bHandFalling && m_Fs && ARAG_RagdollSettings.s_bHandOverWatch)
+			{
+				m_fWatchT = 0;
+				m_iWatchStep = 0;
+				WatchGameRagdoll(ch);
+				return;
+			}
+			m_bHandOver = false;
+			m_HandCh = null;
+			DeleteLater();
+			return;
+		}
+		UpdateSkin();
+	}
+
+	protected static string BoolStr(bool b, string yes, string no)
+	{
+		if (b)
+			return yes;
+		return no;
 	}
 
 	protected void Upright(IEntity ch)
 	{
 		vector m[4];
 		ch.GetWorldTransform(m);
+		if (m_bFreeEnt)
+		{
+			// pinned (hit colliders): his entity stayed on his body - heading / tilt from where it would be
+			for (int fr = 0; fr < 4; fr++)
+				m[fr] = m_aFreeEnt[fr];
+		}
 		vector up0 = m[1];
 		float upY = up0[1];
 		vector pw = m[3];
@@ -1156,7 +1705,7 @@ class ARAG_RagdollEntity : GenericEntity
 		if (m_Fs && !m_bFsFailed)
 		{
 			vector pl = pw - m_Fs.m_vOrigin;
-			float sy = m_Fs.SupportY(pl) + m_Fs.m_vOrigin[1];
+			float sy = m_Fs.SupportY(pl) - m_Fs.m_fMargin + m_Fs.m_vOrigin[1];
 			if (sy == sy)
 				gy = Math.Max(gy, sy);
 		}
@@ -4709,6 +5258,11 @@ class ARAG_RagdollEntity : GenericEntity
 
 	override protected void EOnFrame(IEntity owner, float timeSlice)
 	{
+		if (m_bHandOver)
+		{
+			HandOverFrame(timeSlice);
+			return;
+		}
 		if (m_Pending)
 		{
 			UpdatePending(timeSlice);
@@ -4747,6 +5301,8 @@ class ARAG_RagdollEntity : GenericEntity
 		if (m_Fs)
 		{
 			m_fTime += timeSlice;
+			if (ARAG_RagdollSettings.s_bDrawOurColliders && !m_bFsFailed)
+				m_Fs.DrawColliders(s_DrawPanelRag == null || s_DrawPanelRag == this);
 			FsFrame(timeSlice);
 			return;
 		}
@@ -5879,8 +6435,26 @@ class ARAG_RagdollEntity : GenericEntity
 		if (sp)
 		{
 			m_eSoldierSim = sp.GetSimulationState();
-			sp.ChangeSimulationState(SimulationState.NONE);
-			frozen += " collision";
+			m_iSoldierLayer = sp.GetInteractionLayer();
+			if (ARAG_RagdollSettings.s_bHitCollidersFollow)
+			{
+				// his body stays in the collision world (his controller keeps it where he was taken over; his entity is
+				// pinned to it, the pose goes into his bones). PER SHAPE: his HIT COLLIDERS keep only what bullets /
+				// sight use; every other shape (his movement capsule - it stays at the take-over spot) gets NO layers,
+				// or it blocks walkers and weapons where he stood
+				int fire = EPhysicsLayerDefs.Projectile | EPhysicsLayerDefs.FireGeometry | EPhysicsLayerDefs.ViewGeometry;
+				// (the body's mask is set inside, after the shapes' own layers are recorded and before they are set)
+				string shapes = SoldierShapesForHits(soldier, sp, fire);
+				sp.ChangeSimulationState(SimulationState.COLLISION);
+				m_bSoldierKinematic = true;
+				m_bDriveSoldierPhysics = true;
+				frozen += string.Format(" collision (hit colliders follow him: entity pinned to his body; %1)", shapes);
+			}
+			else
+			{
+				sp.ChangeSimulationState(SimulationState.NONE);
+				frozen += " collision";
+			}
 		}
 		soldier.SetFlags(EntityFlags.ACTIVE, false);
 		RecordSkin(soldier, "soldier", false);
@@ -6559,6 +7133,8 @@ class ARAG_RagdollEntity : GenericEntity
 		vector p3 = m_aBodies[ip].m_Ent.GetOrigin();
 		vector origin = Vector(p3[0], GetWorld().GetSurfaceY(p3[0], p3[2]), p3[2]);
 		fs.Finalise(origin, skin);
+		fs.m_fMargin = ARAG_RagdollSettings.s_fContactMargin;
+		fs.m_fMu = ARAG_RagdollSettings.s_fFriction;
 		m_aFsLink.Clear();
 		m_aFsOff.Clear();
 		for (int i2 = 0; i2 < nb; i2++)
@@ -7024,6 +7600,8 @@ class ARAG_RagdollEntity : GenericEntity
 			}
 		}
 		fs.Finalise(origin, 0.003);
+		fs.m_fMargin = ARAG_RagdollSettings.s_fContactMargin;
+		fs.m_fMu = ARAG_RagdollSettings.s_fFriction;
 		// DIAGNOSTIC: his centre of mass and each foot's ankle + sole spheres (relative to the origin under the pelvis)
 		vector comSum = vector.Zero;
 		float mSum = 0;
@@ -7118,6 +7696,9 @@ class ARAG_RagdollEntity : GenericEntity
 			return;
 		if (m_bAsleep)
 		{
+			// ASLEEP = settled: an incapacitated one goes back to the game now, lying
+			if (m_bFate && CheckHandBackDown())
+				return;
 			// ASLEEP: frozen where he lies; something moving close by wakes him
 			m_fWakeCheck -= dt;
 			if (m_fWakeCheck <= 0)
@@ -7131,7 +7712,10 @@ class ARAG_RagdollEntity : GenericEntity
 		}
 		m_fPoseDt = Math.Max(dt, 0.001);
 		if (m_FsWorld)
+		{
+			m_FsWorld.m_bDead = m_bTakeDead;	// dead: his lungs' lift fades in water
 			m_FsWorld.Update(dt);
+		}
 		CheckFall();
 		UpdateBlend(dt);
 		if (m_Fate && m_FsAmp)
@@ -7146,6 +7730,12 @@ class ARAG_RagdollEntity : GenericEntity
 			if (m_FsPose)
 				m_FsPose.m_fStrength = m_Fate.m_fStrength;
 		}
+		if (m_bBumped && m_FsAmp)
+		{
+			m_FsPose = null;
+			m_FsAmp.m_bNetOff = true;
+			m_FsAmp.m_fStrength = 0;
+		}
 		FsTrace(dt);
 		m_fFsAcc += dt;
 		int g = 0;
@@ -7153,6 +7743,8 @@ class ARAG_RagdollEntity : GenericEntity
 		{
 			m_fFsAcc -= m_Fs.m_fH;
 			g++;
+			if (ARAG_RagdollSettings.s_bRagdollsCollide)
+				CollideOthers();	// RAGDOLL vs RAGDOLL: once per solver step (its push is spent in this step)
 			if (m_FsPose)
 				m_FsPose.Act(m_Fs);
 			else if (m_FsAmp)
@@ -7196,6 +7788,8 @@ class ARAG_RagdollEntity : GenericEntity
 		}
 		if (m_bFate)
 		{
+			if (CheckHandBackDown())
+				return;
 			if (RunsNet() && m_fStillT > ARAG_NetBudget.s_fStaleNet)
 				HurryFate();
 			bool limp = !m_FsAmp || m_FsAmp.m_bLimp;
@@ -7412,14 +8006,51 @@ class ARAG_RagdollEntity : GenericEntity
 			Math3D.MatrixGetInverse4(bindHips, invBindHips);
 			vector entMat[4];
 			Math3D.MatrixMultiply4(hipsW, invBindHips, entMat);
-			if (!SaneMat(entMat, 1e5) || vector.Distance(entMat[3], GetOrigin()) > 5)
+			// HIT COLLIDERS: his body (the colliders hang off it) cannot be moved from script - his switched-off
+			// controller owns it. So his ENTITY stays exactly on that body and the whole pose, position and tilt
+			// included, goes into his bones: what is drawn and what bullets hit come from the same bones
+			bool handOver = m_bHandOver && skin == m_HandCh;
+			if (handOver)
+			{
+				// the game has his entity now: our pose on his bones relative to wherever it is
+				skin.GetWorldTransform(entMat);
+			}
+			bool pinned = !handOver && m_bDriveSoldierPhysics && skin == m_SkinSoldier && skin.GetPhysics();
+			if (pinned && SaneMat(entMat, 1e5))
+			{
+				// where his entity WOULD be (on our pelvis): the hand-back's heading and position
+				for (int fm = 0; fm < 4; fm++)
+					m_aFreeEnt[fm] = entMat[fm];
+				m_bFreeEnt = true;
+			}
+			if (pinned)
+			{
+				vector bodyM[4];
+				skin.GetPhysics().GetWorldTransform(bodyM);
+				if (SaneMat(bodyM, 1e6))
+				{
+					for (int pm = 0; pm < 4; pm++)
+						entMat[pm] = bodyM[pm];
+				}
+				else
+					pinned = false;
+			}
+			if (!SaneMat(entMat, 1e5) || (!pinned && !handOver && vector.Distance(entMat[3], GetOrigin()) > 5))
 			{
 				if (!m_bSkinBadLogged)
 					ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] skin %2 pose rejected (entity matrix %3 / %4, pelvis %5) - skin not posed", m_sTag, si, entMat[1], entMat[3], GetOrigin()), LogLevel.ERROR);
 				m_bSkinBadLogged = true;
 				continue;
 			}
-			skin.SetWorldTransform(entMat);
+			if (!handOver)
+				skin.SetWorldTransform(entMat);
+			if (pinned)
+			{
+				m_iBodyFollowLog++;
+				if (m_iBodyFollowLog == 90 || m_iBodyFollowLog == 600)
+					ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] PINNED: his entity on his body %2, his pelvis %3 m from it (in his bones)", m_sTag,
+						entMat[3], vector.Distance(entMat[3], hipsW[3])), LogLevel.WARNING);
+			}
 
 			// Model matrices parent-first. The REAL parent of a bone may be an unlisted twist/roll bone that
 			// keeps its bind offset from our listed parent A, so its current model is
@@ -7471,7 +8102,10 @@ class ARAG_RagdollEntity : GenericEntity
 				Math3D.MatrixInvMultiply4(pCur, m, local);
 				vector delta[4];
 				ToSkinConvention(bindL, local, delta);
-				if (!SaneMat(delta, 3))
+				float maxT = 3;
+				if (pinned || handOver)
+					maxT = 60;
+				if (!SaneMat(delta, maxT))
 				{
 					if (!m_bSkinBadLogged)
 						ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] skin %2 bone %3 override rejected (%4 / %5)", m_sTag, si, m_aSkinBones[k2], delta[1], delta[3]), LogLevel.ERROR);
@@ -7488,6 +8122,10 @@ class ARAG_RagdollEntity : GenericEntity
 				}
 			}
 			skin.Update();	// commit transform + bone overrides this frame
+			// his HIT COLLIDERS to the pose just set: bullets hit them, not what is drawn (without this they stay in
+			// the take-over pose, carried by the hips - torso shots land, head shots mostly miss)
+			if (ARAG_RagdollSettings.s_bAnimateColliders)
+				GameAnimationUtils.AnimateColliders(skin);
 		}
 	}
 

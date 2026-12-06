@@ -328,6 +328,9 @@ class ARAG_FateDesign
 	static const int ROW = 20;
 	static const int LABEL_W = 270;
 	static const int FIELD_W = 300;
+	static const float CHAR_W = 7.0;	//!< px per character of the debug font (labels are cut to their box)
+	static const int TAG_W = 170;		//!< list rows: the name tag
+	static const int LIST_PER_PAGE = 7;	//!< FATES list: fates per page
 	static const int C_NONE = 0x00000000;
 	static const int C_TITLE = 0xFF16202C;
 	static const int C_SECTION = 0xFF243244;
@@ -349,6 +352,7 @@ class ARAG_FateDesign
 	protected ref ARAG_FatePlay m_Play;
 	protected int m_iTab;
 	protected int m_iPage = -1;		//!< -1 = the tab's list, else the entry's index
+	protected int m_iListPage;		//!< FATES list: which page of LIST_PER_PAGE
 	protected string m_sMsg = "";
 	protected bool m_bMsgBad;
 	protected bool m_bDirty;
@@ -411,11 +415,22 @@ class ARAG_FateDesign
 		if (label.Length() > 0)
 		{
 			DbgUI.SameSpot();
-			DbgUI.Text(label);
+			DbgUI.Text(Fit(label, w));
 			DbgUI.SameSpot();
 			DbgUI.Panel("q", w, h, C_NONE);
 		}
 		DbgUI.PopID();
+	}
+
+	//! the label cut to what fits in w px ("..": cut)
+	protected static string Fit(string label, int w)
+	{
+		int n = (w - 4) / CHAR_W;
+		if (n < 3)
+			n = 3;
+		if (label.Length() <= n)
+			return label;
+		return label.Substring(0, n - 2) + "..";
 	}
 
 	protected void Section(string title)
@@ -479,9 +494,9 @@ class ARAG_FateDesign
 				DbgUI.SameLine();
 			string sub = " " + pq.Dura();
 			if (pq.m_sDriver != "limp")
-				sub += "  str > " + (Math.Round(pq.m_fStrength * 100) * 0.01).ToString();
+				sub += " >" + (Math.Round(pq.m_fStrength * 100) * 0.01).ToString();
 			if (pq.m_sDriver == "net" && pq.m_sBlend.Length() > 0)
-				sub += "  + " + pq.m_sBlend;
+				sub += " +" + pq.m_sBlend;
 			int bw2 = ws[j] * k;
 			Box(sub, bw2, ROW - 4, C_FIELD);
 		}
@@ -671,12 +686,12 @@ class ARAG_FateDesign
 		bool sel = Sel();
 		m_iItem++;
 		Marker(sel);
-		Box(" " + tag, 110, ROW, tagColor);
+		Box(" " + tag, TAG_W, ROW, tagColor);
 		DbgUI.SameLine();
 		int c = C_BTN;
 		if (sel)
 			c = C_SEL;
-		Box("  " + label, W - 120, ROW, c);
+		Box("  " + label, W - TAG_W - 10, ROW, c);
 		return sel && m_bEnter;
 	}
 
@@ -1137,8 +1152,24 @@ class ARAG_FateDesign
 			return;
 		}
 		Section("FATES - timelines of phases; Enter edits");
-		foreach (int i, ARAG_FateDef d : tab.m_aFates)
+		int nf = tab.m_aFates.Count();
+		int pages = Math.Max(1, (nf + LIST_PER_PAGE - 1) / LIST_PER_PAGE);
+		m_iListPage = Math.ClampInt(m_iListPage, 0, pages - 1);
+		if (pages > 1)
 		{
+			// the page row: Left / Right turns the page
+			bool psel = Sel();
+			m_iItem++;
+			if (psel && m_iAdj != 0)
+				m_iListPage = Math.ClampInt(m_iListPage + m_iAdj, 0, pages - 1);
+			FieldRow(psel, "page", string.Format("%1 of %2   (%3 fates)", m_iListPage + 1, pages, nf));
+			DbgUI.Spacer(3);
+		}
+		int i0 = m_iListPage * LIST_PER_PAGE;
+		int i1 = Math.Min(i0 + LIST_PER_PAGE, nf);
+		for (int i = i0; i < i1; i++)
+		{
+			ARAG_FateDef d = tab.m_aFates[i];
 			if (Entry(d.m_sName, DriverColor(d.First()), string.Format("%1 phases, about %2 s", d.m_aPhases.Count(), Math.Round(d.Length() * 10) * 0.1)))
 				Open(i);
 			Timeline(d);
@@ -1153,6 +1184,7 @@ class ARAG_FateDesign
 			nd.AddPhase("pose", "keep", 3, 3, 0);
 			tab.m_aFates.Insert(nd);
 			m_bDirty = true;
+			m_iListPage = (tab.m_aFates.Count() - 1) / LIST_PER_PAGE;	// back from it: on its page
 			Open(tab.m_aFates.Count() - 1);
 		}
 	}
