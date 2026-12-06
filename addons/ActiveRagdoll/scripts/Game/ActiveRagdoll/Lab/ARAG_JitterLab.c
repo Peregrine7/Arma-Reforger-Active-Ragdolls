@@ -17,12 +17,13 @@
 class ARAG_JitterLab
 {
 	static const string DIR = "$profile:ARAG_JitterLab/";
-	static const int API = 13;	//!< bumped with lab / test changes: enf_test.py waits for a build at least this new
+	static const int API = 15;	//!< bumped with lab / test changes: enf_test.py waits for a build at least this new
 	static const int IDLE = 0;
 	static const int SPAWNED = 1;
 	static const int TAKING_OVER = 2;
 	static const int RECORDING = 3;
 	static const int NETTEST = 8;
+	static const int REPLAY = 10;	//!< the "fsreplay" scenario: ARAG_FsReplay (game_eval.py), the training eval run in the game
 	static const int RELEASE = 9;	//!< the "releasetest" scenario: ARAG_ReleaseTest (release_test.py)	//!< the "amptest" scenario: ARAG_NetTest (enf_test.py)
 	static const int MOCAP = 7;		//!< the "mocap" scenario: a ghost soldier animates, we record his pose in our joints
 	static const int FSRAG = 6;		//!< the "fsrag" scenario (ARAG_FsRagdoll)
@@ -46,6 +47,7 @@ class ARAG_JitterLab
 	protected ref ARAG_FsRagdoll m_Fs;		//!< the "fsrag" scenario: our Featherstone ragdoll
 	protected ref ARAG_NetTest m_NetTest;	//!< the "amptest" scenario
 	protected ref ARAG_ReleaseTest m_Release;	//!< the "releasetest" scenario
+	protected ref ARAG_FsReplay m_Replay;	//!< the "fsreplay" scenario
 	protected ref FileHandle m_FsFile;
 	protected ARAG_RagdollEntity m_McRag;	//!< the frozen reference model
 	protected bool m_bMcBuilt;
@@ -151,6 +153,20 @@ class ARAG_JitterLab
 			}
 			return;
 		}
+		if (m_iState == REPLAY)
+		{
+			if (m_Replay.Update(dt))
+			{
+				string rp = m_Replay.m_sResult;
+				string re = m_Replay.m_sErr;
+				m_Replay = null;
+				if (re.IsEmpty())
+					Finish("ok", rp);
+				else
+					Finish("failed", re);
+			}
+			return;
+		}
 		if (m_iState == NETTEST)
 		{
 			m_NetTest.Update(dt);
@@ -243,9 +259,6 @@ class ARAG_JitterLab
 			return;
 		m_mJob = vals;
 		m_mJobS = strs;
-		// a job may choose the reference model (0 old, 1 symmetric); otherwise the director's
-		if (m_mJob.Contains("ref_model"))
-			ARAG_RagdollSettings.s_iRefModel = m_mJob.Get("ref_model");
 		m_iJob = id;
 		StartJob();
 	}
@@ -311,8 +324,31 @@ class ARAG_JitterLab
 			m_Dir.LabPushSettings();	// the director's own take-over settings (as its NET TEST mode)
 			m_NetTest = new ARAG_NetTest();
 			m_NetTest.m_fSlopeTarget = JobF("slope", 0);
-			m_NetTest.Start(m_Dir, JobS("policy", "$profile:ARAG_FsAmp.txt"), JobS("out", ""), m_fDur, JobS("trials", ""));
+			m_NetTest.Start(m_Dir, JobS("policy", ARAG_RagdollSettings.s_sFsPolicy), JobS("out", ""), m_fDur, JobS("trials", ""));
 			m_iState = NETTEST;
+			return;
+		}
+		if (m_sScenario == "fsreplay")
+		{
+			// EVAL REPLAY: cases = file (game_eval.py), policy = student net; frames / start / ground / parallel / budget_ms / io_k
+			m_Replay = new ARAG_FsReplay();
+			int rpPar = JobF("parallel", 3);
+			int rpBudget = JobF("budget_ms", 12);
+			int rpIo = JobF("io_k", 4);
+			bool rpFresh = JobF("frames", 0) > 0.5;
+			bool rpStart = JobF("start", 0) > 0.5;
+			bool rpTerrain = JobF("ground", 0) > 0.5;
+			bool rpShow = JobF("show", 1) > 0.5;
+			bool rpReal = JobF("realtime", 1) > 0.5;
+			if (!m_Replay.Start(m_Dir, JobS("cases", DIR + "replay_cases.txt"), JobS("policy", ""), DIR, m_iJob, rpFresh, rpStart, rpTerrain, rpPar, rpBudget, rpIo, rpShow, rpReal))
+			{
+				string er = m_Replay.m_sErr;
+				m_Replay.Clear();
+				m_Replay = null;
+				Finish("failed", er);
+				return;
+			}
+			m_iState = REPLAY;
 			return;
 		}
 		if (m_sScenario == "releasetest")
@@ -749,8 +785,8 @@ class ARAG_JitterLab
 			m_McRag.m_bFsAuto = false;
 			m_McRag.m_bQuiet = true;
 			m_McRag.m_FsPoseSource = m_Soldier;
-			// make_ref: this clip's model (built from his idle stance) BECOMES the reference every take-over and
-			// every later clip uses; otherwise the reference (if there is one) is the model
+			// make_ref: this clip's model is built from his idle stance and saved as the RAW CAPTURE symmetric_ref.py
+			// builds the reference from (never the reference itself); otherwise the reference is the model
 			m_McRag.m_bFsNoRef = JobF("make_ref", 0) > 0.5;
 			if (!m_McRag.Build(m_Soldier, vector.Zero) || !m_McRag.TeleportToCharacter(m_Soldier) || !m_McRag.StartFeatherstone(0))
 			{
@@ -827,7 +863,7 @@ class ARAG_JitterLab
 			float gyaw = Math.Atan2(gf[0], gf[2]);
 			m_FsFile.Write(row + string.Format(",%1,%2,%3,%4,%5", gs, gst, go[0], go[2], gyaw) + "\n");
 			if (m_iFsSteps == 0 && JobF("make_ref", 0) > 0.5)
-				m_McRag.SaveFsRef(ARAG_RagdollSettings.RefFile());
+				m_McRag.SaveFsRef(ARAG_RagdollSettings.IdleCaptureFile());
 			m_iFsSteps++;
 		}
 		m_fRecT = m_iFsSteps / 60.0;

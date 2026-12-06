@@ -5,7 +5,7 @@ ARAG_TestDirectorEntity ARAG_Director {
  m_fDistance 0
  m_fStartDelay 1
  m_bRagReplace 1
- m_iRagReplaceMode "JITTER LAB (Python drives it: jobs in $profile:ARAG_JitterLab - run jitterlab.py)"
+ m_sFsBalanceNet "$profile:ARAG_FsStudentWalk_09RL1.txt"
  m_iLog None
  m_bLabels 0
 }

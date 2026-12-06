@@ -77,6 +77,67 @@ START_P = 0.25
 TURN_P = 0.0
 TURN_MAX = 1.0
 TURN_HOLD = 3.0
+# CURRICULUM (--curriculum, Obsidian: Training Plan): TRACK the clips (the reward above) until success plateaus ->
+# FUNCTION: the clip only cues how to move. Reward = staying up (the most) + his centre of mass near where the commands
+# put the character (the commanded velocity, turned by the turn, integrated from the take-over) + facing within a wide
+# band + no jitter (action changes). Nothing pose-related. Success = never fell and ends within DRIFT_TOL of that path.
+# Passes its gate (plateau + 100 % upright on a big eval + success) -> TURNS: a TURN_P share of episodes follows a
+# steady radius (turn rate = the clip's speed / radius), from TURN_R_MAX; tightened as each radius is mastered, wider
+# radii (and straight walking) always mixed in.
+REWARD = 'track'
+TURN_R = 0.0            # > 0: steady-radius turns, curvature uniform in [1 / TURN_R_MAX, 1 / TURN_R]
+TURN_R_MAX = 20.0
+DRIFT_TOL = 0.5         # m: function success = up to the end and this close to the commanded path
+FACE_FREE = 0.6         # rad (~35 deg): facing anywhere within this of the clip's, no cost
+DRIFT_KF = 2.0          # distance kernels: tight (0.5 m -> 0.61) ...
+DRIFT_KW = 0.3          # ... and wide (1 m -> 0.74, 2 m -> 0.30): exp(-2 d^2) alone is flat past ~1 m, no pull back
+JIT_K = 5.0
+W_ALIVE, W_DIST, W_FACE, W_JIT = 0.4, 0.35, 0.1, 0.15
+# PAST THE CLIP'S END (function / turn stages: the pose is only a cue): an episode runs EP_LEN s from the take-over.
+# A cyclic clip LOOPS (its cue jumps back to the frame whose pose best matches the end, the heading carried on); any
+# other (stops, going down / up, the speed ramp) HOLDS its last frame: he stands on a zero command.
+EP_LEN = 12.0
+# CORRECTED VELOCITY COMMAND (function / turn stages): the net's velocity input is the commanded velocity + a
+# correction toward where the commands put the character: K_CORR x (that position - his centre of mass), faded to 0
+# within ~CORR_D0, low-passed (CORR_TAU) and the total capped at the set's top clip speed. No new input: the game
+# makes the same sum from the soldier's character position, so the net steers back to it instead of drifting.
+K_CORR = 2.0            # 1/s: 1 m off -> 2 m/s back (no-retrain A/B on the 12 s eval: K 0 52 %, 1 79 %, 2 88 %)
+CORR_D0 = 0.1           # m: soft dead zone (corr x d^2 / (d^2 + d0^2))
+CORR_TAU = 0.3          # s: low-pass
+V_CAP_SCALE = 1.2       # the total is capped at this x the fastest clip's mean speed (20 % over: room to catch up)
+CORR_ON = None          # None: the correction is on in the function / turn stages; True / False: forced (students, tests)
+
+
+def corr_on():
+    return REWARD == 'func' if CORR_ON is None else CORR_ON
+
+
+# RUN SETTINGS: everything that changes what the net sees or how it is scored. Saved in the checkpoint's 'cur'; a change
+# (on --resume, or live through tune.json in the run folder, read at every eval) resets the stage's best and plateau
+# history, so the new numbers are never compared with the old.
+TUNABLE = ('K_CORR', 'V_CAP_SCALE', 'CORR_D0', 'CORR_TAU', 'DRIFT_TOL', 'FACE_FREE', 'DRIFT_KF', 'DRIFT_KW', 'JIT_K',
+           'W_ALIVE', 'W_DIST', 'W_FACE', 'W_JIT')
+
+
+def settings():
+    return {k: float(globals()[k]) for k in TUNABLE}
+
+
+def apply_settings(d):
+    for k, v in d.items():
+        if k in TUNABLE:
+            globals()[k] = float(v)
+NO_LOOP = ('stop', 'crouch_down', 'stand_up', 'walk_crouch', 'crouchwalk', 'accel', 'turn')
+NO_TURN = ('stop',)          # never turned: a stop ends standing (and idle has no speed to turn with)
+TURN_MIN_V = 0.2             # m/s: a clip slower than this is not turned
+
+
+def clip_loops(name):
+    return not any(k in name.split('__')[0] for k in NO_LOOP)
+
+
+def clip_turns(name, speed):
+    return speed >= TURN_MIN_V and not any(k in name.split('__')[0] for k in NO_TURN)
 
 
 def yaw_rows_t(yaw):
@@ -220,7 +281,7 @@ class Reference:
             # by the facing term, not again by every body part.
             if c.ghost_yaw is None:
                 raise ValueError(f'{name}: recorded before the character columns (ghost.px / pz / yaw): re-record it '
-                                 f'(python jitterlab.py mocap --only stand --keep_ref)')
+                                 f'(python jitterlab.py mocap --only stand)')
             cm = (C * mass[None, :, None]).sum(1) / mass.sum()
             cv = np.gradient(cm, axis=0) * 60.0 if n > 1 else np.zeros_like(cm)
             cv = sm(cv)
@@ -296,6 +357,37 @@ class TrackEnv:
         self.xyaw = torch.zeros(N, device=DEV)           # extra turn: heading added to the character's (rad)
         self.xw = torch.zeros(N, device=DEV)             # ... and its rate (rad/s)
         self.turn_p = TURN_P
+        self.pdes = torch.zeros(N, 3, device=DEV)        # where the commands put him (centre of mass, world)
+        self.drift = torch.zeros(N, device=DEV)          # his centre of mass vs that, horizontal (m)
+        self.da2 = torch.zeros(N, device=DEV)            # mean squared action change this decision (jitter)
+        self.vcorr = torch.zeros(N, 3, device=DEV)       # the velocity command's correction (world, low-passed)
+        vc = []                                          # each clip's mean horizontal speed (steady-radius turn rates)
+        for i in range(len(ref.names)):
+            o0, L, h0 = int(ref.off[i]), int(ref.len[i]), int(ref.hot[i])
+            vc.append(float(ref.Gvg[o0 + h0:o0 + L][:, [0, 2]].norm(dim=-1).mean()))
+        self.vclip = torch.tensor(vc, device=DEV)
+        self.turnable = torch.tensor([clip_turns(n, v) for n, v in zip(ref.names, vc)], device=DEV)
+        # loops: the last usable frame (LOOK ahead still inside the clip) jumps back to the frame (at least 1 s before)
+        # whose pose is closest to it
+        le, lt, lp = [], [], []
+        for i, n in enumerate(ref.names):
+            o0, L, h0 = int(ref.off[i]), int(ref.len[i]), int(ref.hot[i])
+            end_f = L - LOOK - 2 * SUB - 1
+            cand = np.arange(h0, max(h0 + 1, end_f - int(1.0 / H)))
+            ok = clip_loops(n) and len(cand) > 1
+            if ok:
+                ge, gc = o0 + end_f, torch.tensor(o0 + cand, device=DEV)
+                d = (qangle(ref.Qb[gc], ref.Qb[ge].expand(len(cand), -1, -1)) ** 2).sum(1) + ((ref.Ah[gc] - ref.Ah[ge]) ** 2).sum(1)
+                to = int(cand[int(torch.argmin(d))])
+            else:
+                to = end_f
+            le.append(end_f)
+            lt.append(to)
+            lp.append(ok)
+        self.loop_end = torch.tensor(le, device=DEV)
+        self.loop_to = torch.tensor(lt, device=DEV)
+        self.loops = torch.tensor(lp, device=DEV)
+        self.v_top0 = float(self.vclip.max())
         self.feet = torch.tensor(ref.feet, device=DEV)
         self.wt = float(ref.mass.sum()) * 9.81
         self.reset(torch.arange(N, device=DEV))
@@ -350,8 +442,18 @@ class TrackEnv:
         self.prev_a[idx] = 0
         gs.fn[idx] = 0                                   # no foot forces left over from the last episode
         self.xyaw[idx] = 0
+        self.pdes[idx] = self.cm_prev[idx]
+        self.drift[idx] = 0
+        self.da2[idx] = 0
+        self.vcorr[idx] = 0
         on = torch.rand(n, device=DEV, generator=self.g) < self.turn_p
-        self.xw[idx] = torch.where(on, (2 * torch.rand(n, device=DEV, generator=self.g) - 1) * TURN_MAX, torch.zeros(n, device=DEV))
+        if TURN_R > 0:              # steady radius: curvature between the widest and the current, either way
+            k = 1 / TURN_R_MAX + torch.rand(n, device=DEV, generator=self.g) * (1 / TURN_R - 1 / TURN_R_MAX)
+            sgn = torch.where(torch.rand(n, device=DEV, generator=self.g) < 0.5, -1.0, 1.0)
+            xw = self.vclip[cid] * k * sgn
+        else:
+            xw = (2 * torch.rand(n, device=DEV, generator=self.g) - 1) * TURN_MAX
+        self.xw[idx] = torch.where(on & self.turnable[cid], xw, torch.zeros(n, device=DEV))
         self.wyaw[idx] += self.xw[idx]
 
     def Gx(self, g):
@@ -360,10 +462,20 @@ class TrackEnv:
 
     def advance_turn(self):
         self.xyaw = self.xyaw + self.xw * SUB * H
-        if self.turn_p > 0:
+        if self.turn_p > 0 and TURN_R <= 0:      # random turns are re-drawn; a steady radius holds all episode
             re = (torch.rand(self.N, device=DEV, generator=self.g) < SUB * H / TURN_HOLD) & (self.xw != 0)
             new = (2 * torch.rand(self.N, device=DEV, generator=self.g) - 1) * TURN_MAX
             self.xw = torch.where(re, new, self.xw)
+
+    def vcmd(self, v, G):
+        """the velocity command the net sees (character frame): the clip's, + the correction toward the commanded
+        position in the function / turn stages, horizontal speed capped at the top clip speed"""
+        if not corr_on():
+            return v
+        v = v + mv(G, self.vcorr)
+        hs = v[:, [0, 2]].norm(dim=-1, keepdim=True)
+        sc = torch.clamp(self.v_top0 * V_CAP_SCALE / hs.clamp_min(1e-6), max=1.0)
+        return torch.cat([v[:, :1] * sc, v[:, 1:2], v[:, 2:3] * sc], 1)
 
     def cmass(self, C):
         m = self.ref.mass
@@ -405,7 +517,7 @@ class TrackEnv:
         o = [P[:, 0, 1:2], hv(R0[:, :, 1]), hv(R0[:, :, 2]), hv(mv(R0, gs.qd[:, 0, 3:])), hv(mv(R0, gs.qd[:, 0, :3])),
              ang, vel * 0.1, tgt(k1), tgt(k2),
              ref.rp[k1, 1:2], ref.upg[k1], ref.rvg[k1],
-             ref.Gvg[k1], ref.Gvg[k2], (ref.yawr[k1] + self.xw).unsqueeze(1), (ref.yawr[k2] + self.xw).unsqueeze(1),
+             self.vcmd(ref.Gvg[k1], G), self.vcmd(ref.Gvg[k2], G), (ref.yawr[k1] + self.xw).unsqueeze(1), (ref.yawr[k2] + self.xw).unsqueeze(1),
              hv(self.vcom), self.wyaw.unsqueeze(1),
              (ref.Lg[k1] - local).flatten(1),
              torch.stack([dpsi.sin(), dpsi.cos(), cpsi.sin(), cpsi.cos()], 1), fn, self.prev_a]
@@ -426,10 +538,30 @@ class TrackEnv:
         gs.angt[:, self.hinges] = ref.Ah[k1] + a[:, 3 * self.nb:self.ndof] * RES_HINGE
         for _ in range(SUB):
             gs.step()
+        return self.after(a)
+
+    def cmd_world_v(self):
+        """the commanded velocity (world) this decision: the clip's, in the (turned) character frame"""
+        g0 = self.gidx(0)
+        return mv(self.Gx(g0).transpose(1, 2), self.ref.Gvg[g0])
+
+    def after(self, a):
+        """after the physics of one decision (a: the action in the teacher's residual units): the commanded path,
+        turns, loops, body velocity, the correction, reward and episode ends"""
+        ref, gs = self.ref, self.gs
+        self.da2 = ((a - self.prev_a) ** 2).mean(1)
         self.prev_a = a
+        self.pdes = self.pdes + self.cmd_world_v() * (SUB * H)
         self.advance_turn()
         self.f += SUB
         self.t += 1
+        if REWARD == 'func':        # past the end: a cyclic clip loops (heading carried on), the rest hold
+            wrap_ = self.loops[self.cid] & (self.f > self.loop_end[self.cid])
+            if bool(wrap_.any()):
+                g_old = self.gidx(0)
+                self.f = torch.where(wrap_, self.loop_to[self.cid] + (self.f - self.loop_end[self.cid]), self.f)
+                g_new = self.gidx(0)
+                self.xyaw = self.xyaw + torch.where(wrap_, wrap(ref.gyaw[g_old] - ref.gyaw[g_new]), torch.zeros_like(self.xyaw))
         R, P = gs.fk()
         C = P + mv(R, self.com.expand(P.shape))
         cm = self.cmass(C)
@@ -438,9 +570,20 @@ class TrackEnv:
         self.vcom = (cm - self.cm_prev) / (SUB * H)
         self.wyaw = dy / (SUB * H)
         self.cm_prev, self.yaw_prev = cm, yw
+        self.drift = torch.nan_to_num((cm - self.pdes)[:, [0, 2]].norm(dim=-1), 10.0)
+        if corr_on():               # the correction toward the commanded position (low-passed)
+            e = torch.nan_to_num(self.pdes - cm, 0.0)
+            e[:, 1] = 0
+            d2 = (e ** 2).sum(-1, keepdim=True)
+            raw = K_CORR * e * d2 / (d2 + CORR_D0 ** 2)
+            al = (SUB * H) / (CORR_TAU + SUB * H)
+            self.vcorr = self.vcorr + al * (raw - self.vcorr)
         r, info = self.reward()
         dead = info['fell']
-        end = (~dead) & (self.f + SUB > ref.len[self.cid] - 1)
+        if REWARD == 'func':
+            end = (~dead) & (self.t * SUB * H >= EP_LEN - 1e-6)
+        else:
+            end = (~dead) & (self.f + SUB > ref.len[self.cid] - 1)
         r = torch.where(dead, torch.zeros_like(r), r)
         return r, dead, end, info
 
@@ -477,6 +620,11 @@ class TrackEnv:
         r_prop_style = 1.0 - r_balance 
         # Not using this weighting for now because d2, ee are part of style not task for some reason
         r = torch.nan_to_num(r_task + r_style, 0.0)
+        if REWARD == 'func':        # FUNCTION: stay up, be where the commands say, face roughly right, no jitter
+            d2_ = self.drift ** 2      # tight kernel (precision) + wide one (still pulls back from metres off)
+            r = torch.nan_to_num(W_ALIVE + W_DIST * (0.5 * torch.exp(-DRIFT_KF * d2_) + 0.5 * torch.exp(-DRIFT_KW * d2_))
+                                 + W_FACE * torch.exp(-4.0 * torch.relu(dpsi.abs() - FACE_FREE) ** 2)
+                                 + W_JIT * torch.exp(-JIT_K * self.da2), 0.0)
         # per category, each 0..1 (1 = exactly the clip): for the eval's per-clip scores (SCORES order)
         sc = torch.stack([0.5 * torch.exp(-2.0 * dv2) + 0.5 * torch.exp(-2.0 * rel), torch.exp(-2.0 * dpsi ** 2),
                           torch.exp(-20.0 * dh ** 2 - 5.0 * up), torch.exp(-2.0 * pose),
@@ -543,10 +691,16 @@ class Evaluator:
     a clip's success = the share of its (take-over point, friction) runs that succeed.
     One simulator, made once (a new one per eval leaked GPU memory)."""
 
-    def __init__(self, ref, links, skin, mus=(0.6, 1.0), starts=3, seed=7):
+    def __init__(self, ref, links, skin, mus=(0.6, 1.0), starts=3, seed=7, turn_dir=0, min_speed=0.2):
         self.ref, self.mus = ref, mus
+        self.turn_dir = turn_dir     # 0: the clips as recorded; +1 / -1: TURN categories, every run turning right / left
         self.keep = [i for i, n in enumerate(ref.names) if n.split('__')[0] not in NOT_TESTED]
-        self.names = [ref.names[i] for i in self.keep]
+        if turn_dir:                 # only clips that move: a turn needs a speed (radius x turn rate)
+            def speed(i):
+                o0, L, h0 = int(ref.off[i]), int(ref.len[i]), int(ref.hot[i])
+                return float(ref.Gvg[o0 + h0:o0 + L][:, [0, 2]].norm(dim=-1).mean())
+            self.keep = [i for i in self.keep if clip_turns(ref.names[i], speed(i))]
+        self.names = [ref.names[i] + (TURN_TAG[turn_dir] if turn_dir else '') for i in self.keep]
         nc = self.nc = len(self.keep)
         S = self.S = 1 + starts
         L = ref.len.cpu().numpy()[self.keep]
@@ -563,11 +717,18 @@ class Evaluator:
         self.mu = torch.tensor(np.repeat(mus, S * nc), dtype=torch.float32, device=DEV)
         self.avail = np.tile(((L[None, :] - fr) * H).reshape(-1), M)                     # seconds to the clip end
         self.par = [l.parent for l in links]
+        self.radius = 0.0            # turn categories: the steady radius they run at (set by the stage)
 
     def run(self, agent, record=False):
         ev, ref, nc, S, M = self.ev, self.ref, self.nc, self.S, len(self.mus)
         ev.reset(torch.arange(ev.N, device=DEV), cid=self.cid)
         ev.gs.mu[:] = self.mu
+        if self.turn_dir and self.radius > 0:     # a turn category: every run on the steady radius
+            xw = ev.vclip[self.cid] / self.radius * float(self.turn_dir)
+            ev.wyaw += xw - ev.xw
+            ev.xw[:] = xw
+        dfe = torch.zeros(ev.N, device=DEV)         # function: distance from the commanded path, at the end / fall
+        pdes_p, face_p, cface_p, xyaw_p = [], [], [], []
         alive = torch.ones(ev.N, dtype=torch.bool, device=DEV)
         done = torch.zeros(ev.N, dtype=torch.bool, device=DEV)
         held = torch.zeros(ev.N, device=DEV)
@@ -586,11 +747,19 @@ class Evaluator:
             o = ev.obs()
             p0s = ev.P[:, 0, [0, 2]].clone()
             p0r = ref.P[ev.gidx(0)][:, 0, [0, 2]].clone()
-            for _ in range(int(ref.len.max()) // SUB + 2):
+            steps = int(ref.len.max()) // SUB + 2
+            if REWARD == 'func':
+                steps = max(steps, int(round(EP_LEN / (SUB * H))) + 2)
+            for _ in range(steps):
                 if record:
                     sim_p.append(ev.P[sl].cpu().numpy().astype(np.float16))
                     ref_p.append(ref.P[ev.gidx(0)[sl]].cpu().numpy().astype(np.float16))
                     live.append((~done[sl]).cpu().numpy())
+                    pdes_p.append(ev.pdes[sl].cpu().numpy().astype(np.float32))
+                    gg = ev.gidx(0)[sl]
+                    face_p.append(ev.yaw(ev.R[sl, ref.chest]).cpu().numpy())
+                    cface_p.append((ref.cyaw[gg] + ev.xyaw[sl]).cpu().numpy())
+                    xyaw_p.append(ev.xyaw[sl].cpu().numpy())
                 a = agent.pi(agent.norm(o))
                 g0 = ev.gidx(0)
                 r, dead, end, info = ev.step(a)
@@ -603,6 +772,7 @@ class Evaluator:
                 d = ((ev.P[:, 0, [0, 2]] - p0s) - (ref.P[ev.gidx(0)][:, 0, [0, 2]] - p0r)).norm(dim=-1)
                 d = torch.nan_to_num(d, 10.0)
                 drift = torch.where(on > 0, d, drift)
+                dfe = torch.where(on > 0, ev.drift, dfe)
                 sdrift += d * on
                 spos += torch.exp(-DRIFT_K * d ** 2) * on
                 touch |= dead & ~done & info['touch']
@@ -617,18 +787,20 @@ class Evaluator:
         speed_ok = (mv_s - mv_r).norm(dim=-1) <= torch.clamp(SPEED_TOL * mv_r.norm(dim=-1), min=SPEED_MIN)
         yaw_ok = (sw - rws).abs() / n[:, 0] <= torch.clamp(YAW_TOL * (rws / n[:, 0]).abs(), min=YAW_MIN)
         good = alive & done & speed_ok & yaw_ok
+        if REWARD == 'func':         # function: up to the end, and near the commanded path there
+            good = alive & done & (dfe <= DRIFT_TOL)
         self.last = dict(alive=alive.cpu().numpy(), speed_ok=speed_ok.cpu().numpy(), yaw_ok=yaw_ok.cpu().numpy(),
                          v_sim=mv_s.norm(dim=-1).cpu().numpy(), v_ref=mv_r.norm(dim=-1).cpu().numpy())
         ok = good.float().view(M * S, nc).mean(0).cpu().numpy()
         secs = (held * SUB * H).view(M * S, nc).mean(0).cpu().numpy()
-        avail = self.avail.reshape(M * S, nc).mean(0)
+        avail = self.avail.reshape(M * S, nc).mean(0) if REWARD != 'func' else np.full(nc, EP_LEN)
         vs_c = self.last['v_sim'].reshape(M * S, nc).mean(0)
         vr_c = self.last['v_ref'].reshape(M * S, nc).mean(0)
         scores = (ssc / n).view(M * S, nc, len(SCORES)).mean(0).cpu().numpy()
         fellc = (~alive).float().view(M * S, nc).mean(0).cpu().numpy()
         touchc = touch.float().view(M * S, nc).mean(0).cpu().numpy()
         terr = ((sw - rws).abs() / n[:, 0]).view(M * S, nc).mean(0).cpu().numpy()     # rad/s
-        d_end = drift.view(M * S, nc).mean(0).cpu().numpy()
+        d_end = (dfe if REWARD == 'func' else drift).view(M * S, nc).mean(0).cpu().numpy()   # func: vs the commanded path
         d_mean = (sdrift / n[:, 0]).view(M * S, nc).mean(0).cpu().numpy()
         s_pos = (spos / n[:, 0]).view(M * S, nc).mean(0).cpu().numpy()
         # (success, held s, available s, his speed, the clip's, [scores], fell share, fell by touch share, turn err deg/s)
@@ -639,7 +811,10 @@ class Evaluator:
         traj = None
         if record:
             traj = dict(sim=np.stack(sim_p), ref=np.stack(ref_p), live=np.stack(live), par=np.array(self.par),
-                        names=np.array(self.names), length=(ref.len.cpu().numpy()[self.keep] * H), dt=SUB * H)
+                        pdes=np.stack(pdes_p), face=np.stack(face_p), cface=np.stack(cface_p), xyaw=np.stack(xyaw_p), radius=self.radius,
+                        turn=ev.xw[sl].cpu().numpy(), reward=REWARD,
+                        names=np.array(self.names), dt=SUB * H,
+                        length=(np.full(nc, EP_LEN) if REWARD == 'func' else ref.len.cpu().numpy()[self.keep] * H))
         return res, traj
 
 
@@ -663,6 +838,61 @@ def start_report(run, gifs):
     return subprocess.Popen(args, cwd=HERE, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
 
 
+TURN_TAG = {1: '__turnR', -1: '__turnL'}        # eval category names; + turn rate = heading clockwise from above = RIGHT
+
+
+def merge_traj(a, b):
+    """two evals' GIF recordings side by side (clip axis), padded to the longer run"""
+    if a is None or b is None:
+        return a or b
+    T = max(len(a['sim']), len(b['sim']))
+    def pad(x, live=False):
+        if len(x) == T:
+            return x
+        fill = np.zeros_like(x[-1:]) if live else x[-1:]
+        return np.concatenate([x, np.repeat(fill, T - len(x), 0)])
+    out = dict(a)
+    for k in ('sim', 'ref', 'pdes', 'face', 'cface', 'xyaw'):
+        out[k] = np.concatenate([pad(a[k]), pad(b[k])], 1)
+    out['live'] = np.concatenate([pad(a['live'], True), pad(b['live'], True)], 1)
+    for k in ('names', 'length', 'turn'):
+        out[k] = np.concatenate([a[k], b[k]])
+    out['radius'] = max(float(a['radius']), float(b['radius']))
+    return out
+
+
+def run_evals(agent, evs, record=False):
+    """the straight eval + the turn categories (when a radius is set): merged results and recordings"""
+    res, traj = {}, None
+    for e in evs:
+        if e is None or (e.turn_dir and e.radius <= 0):
+            continue
+        r, t = e.run(agent, record=record)
+        res.update(r)
+        traj = merge_traj(traj, t) if record else None
+    return res, traj
+
+
+def set_stage(cur, env, evs, turn_share):
+    """curriculum stage -> the reward, the training turns, the evals' turns"""
+    global REWARD, TURN_R, TURN_P
+    REWARD = 'track' if cur['stage'] == 'track' else 'func'
+    TURN_R = cur['radius'] if cur['stage'] == 'turn' else 0.0
+    TURN_P = turn_share if cur['stage'] == 'turn' else 0.0
+    env.turn_p = TURN_P
+    for e in evs:
+        if e is not None and e.turn_dir:
+            e.radius = TURN_R
+
+
+def plateau_slope(hist, it, win):
+    """slope of eval success per 100 iterations over the last `win` iterations (None: too few evals)"""
+    h = [x for x in hist if x[0] > it - win]
+    if len(h) < 3:
+        return None
+    return float(np.polyfit(np.array([x[0] for x in h]) / 100.0, [x[1] for x in h], 1)[0])
+
+
 def train(a):
     names = clip_sets.clips(a.set)
     import run_names as RN
@@ -676,6 +906,12 @@ def train(a):
     mu = tuple(float(x) for x in a.mu.split(','))
     env = TrackEnv(ref, links, skin, a.envs, w / w.sum(), mu=mu, seed=a.seed)
     evaluator = Evaluator(ref, links, skin)
+    gate_eval = Evaluator(ref, links, skin, starts=15, seed=11) if a.curriculum else None    # 32 runs per clip
+    turn_evals = [Evaluator(ref, links, skin, turn_dir=d) for d in (1, -1)] if a.curriculum else []
+    gate_turns = [Evaluator(ref, links, skin, starts=15, seed=11, turn_dir=d) for d in (1, -1)] if a.curriculum else []
+    all_evals = [evaluator, gate_eval] + turn_evals + gate_turns
+    cur = dict(stage='track', radius=0.0, stage_it=0, best=-1.0, hist=[], gate_it=-10 ** 9, turn_cats=True, ep_len=a.ep_len)
+    stage_log = os.path.join(run, 'stages.json')
     report = gifjob = None
     temp = gpu_temp()
     agent = Agent(env.n_obs, env.n_act).to(DEV)
@@ -692,7 +928,69 @@ def train(a):
             fail = np.array(ck['fail'])
             miss = np.array(ck.get('miss', miss))
         print(f'resumed at iteration {it0}', flush=True)
-    meta = dict(set=a.set, clips=names, start_frames=ref.start, n_obs=env.n_obs, n_act=env.n_act, sub=SUB, look=LOOK, fall=(FALL_PELVIS, FALL_HEAD, CONTACT_N), reward='task_v3', frame='character', starts=list(STARTS), start_p=START_P,
+        cur = ck.get('cur', cur)
+        if cur['stage'] == 'turn' and not cur.get('turn_cats'):
+            # turns used to be scored inside the straight clips: the stage's best / slope are from another score
+            cur.update(best=-1.0, hist=[], turn_cats=True, stage_it=it0)
+            print('turn categories are new: the stage best and slope start over', flush=True)
+        cur['turn_cats'] = True
+        if cur['stage'] != 'track' and cur.get('ep_len') != a.ep_len:
+            cur.update(best=-1.0, hist=[], stage_it=it0)
+            print(f'episodes now {a.ep_len:.0f} s past the clip end: the stage best and slope start over', flush=True)
+        cur['ep_len'] = a.ep_len
+    elif a.init:
+        ck = torch.load(a.init, map_location=DEV, weights_only=False)
+        agent.load_state_dict(ck['agent'])
+        if 'opt' in ck:              # its optimiser and step size too: a fresh Adam jolts a trained policy
+            opt.load_state_dict(ck['opt'])
+            lr = ck.get('lr', lr)
+            for pg in opt.param_groups:
+                pg['lr'] = lr
+        print(f'starts from {a.init} (its iteration {ck.get("it")}, lr {lr:.1e})', flush=True)
+    # RUN SETTINGS (tune.json in the run folder): read now and at every eval; a change resets the stage best
+    tune_p = os.path.join(run, 'tune.json')
+
+    def read_tune():
+        try:
+            return {k: float(v) for k, v in json.load(open(tune_p, encoding='utf8')).items() if k in TUNABLE}
+        except Exception:
+            return {}
+
+    def write_tune():
+        json.dump(settings(), open(tune_p, 'w', encoding='utf8'), indent=1)
+
+    def log_event(it_, why):
+        lg = json.load(open(stage_log)) if os.path.exists(stage_log) else []
+        lg.append(dict(it=it_, stage=cur['stage'], radius=cur['radius'], best=cur['best'], why=why, next=None))
+        json.dump(lg, open(stage_log, 'w'), indent=1)
+
+    def settings_changed(it_, old, where):
+        new = settings()
+        diff = {k: (old.get(k), new[k]) for k in new if old.get(k) != new[k]}
+        if not diff:
+            return False
+        why = f'settings changed ({where}): ' + ', '.join(f'{k} {o} -> {n_}' for k, (o, n_) in diff.items()) \
+              + ' - the stage best and slope start over'
+        print('  == ' + why, flush=True)
+        cur.update(best=-1.0, hist=[])
+        if a.curriculum:
+            log_event(it_, why)
+        return True
+
+    apply_settings(read_tune())
+    if 'settings' in cur:
+        settings_changed(it0, cur['settings'], 'since the last save')
+    cur['settings'] = settings()
+    write_tune()
+    print('settings: ' + ', '.join(f'{k} {v:g}' for k, v in settings().items()) + f'  (live: {tune_p})', flush=True)
+    best_sd = {k: v.clone() for k, v in agent.state_dict().items()}
+    if a.curriculum:
+        cur['stage_it'] = max(cur['stage_it'], 0)
+        set_stage(cur, env, all_evals, a.turn_share)
+        print(f'curriculum: stage {cur["stage"]}' + (f', radius {cur["radius"]:.1f} m' if cur['stage'] == 'turn' else ''), flush=True)
+        if os.path.exists(os.path.join(run, 'best.pt')):
+            best_sd = torch.load(os.path.join(run, 'best.pt'), map_location=DEV, weights_only=False)['agent']
+    meta = dict(set=a.set, clips=names, start_frames=ref.start, n_obs=env.n_obs, n_act=env.n_act, sub=SUB, look=LOOK, fall=(FALL_PELVIS, FALL_HEAD, CONTACT_N), reward='task_v3+func_v1' if a.curriculum else 'task_v3', frame='character', starts=list(STARTS), start_p=START_P,
                 res_ball=RES_BALL, res_hinge=RES_HINGE, tone=TONE, face_link=ft.FACE_LINK, face_loc=env.f_loc.tolist(),
                 balls=ref.balls, hinges=ref.hinges, groups=list(ft.GROUPS), ref_model=os.path.basename(fj.REF), mu=mu)
     json.dump(meta, open(os.path.join(run, 'meta.json'), 'w'), indent=1)
@@ -732,15 +1030,18 @@ def train(a):
     ep_len = torch.zeros(N, device=DEV)
     total = it0 * T * N
     obs = env.obs()
-    if it0 == 0:
+    if it0 == 0 and not a.init:
         agent.norm.update(obs)
     success, held_s = float('nan'), float('nan')
+    fwin = []
     for it in range(it0 + 1, a.iters + 1):
         t0 = time.time()
         # practise what fails (falls, or misses the speed / turn), but never less than a third of the hardest clip
         sw_ = w * (1.0 + fail + miss)
         env.weights = torch.tensor(sw_ / sw_.sum(), dtype=torch.float32, device=DEV)
         ends, falls = [], []
+        fwin.append([0, 0])
+        del fwin[:-20]
         n_ep = np.zeros(len(names))
         n_fall = np.zeros(len(names))
         agent.eval()
@@ -767,6 +1068,8 @@ def train(a):
                     np.add.at(n_fall, c, dd)
                     ends.append(ep_len[idx].mean().item() * SUB * H)
                     falls.append(dd.mean())
+                    fwin[-1][0] += int(dd.sum())
+                    fwin[-1][1] += len(dd)
                     ep_len[idx] = 0
                     env.reset(idx)
                     nxt[idx] = env.obs()[idx]
@@ -827,11 +1130,19 @@ def train(a):
         dt = time.time() - t0
         if it % a.eval_every == 0 or it == 1:
             agent.eval()
+            tv = read_tune()                 # live settings: applied from this eval on
+            if tv and any(settings()[k] != v for k, v in tv.items()):
+                old = settings()
+                apply_settings(tv)
+                settings_changed(it, old, 'tune.json')
+                cur['settings'] = settings()
+                write_tune()
             gifs = it % a.gif_every == 0 or it == 1
-            res, traj = evaluator.run(agent, record=gifs)
+            res, traj = run_evals(agent, [evaluator] + turn_evals, record=gifs)
             success = float(np.mean([v[0] for v in res.values()]))
             for n, v in res.items():
-                miss[names.index(n)] = 1.0 - v[0]
+                if n in names:
+                    miss[names.index(n)] = 1.0 - v[0]
             for n in names:
                 if n.split('__')[0] in NOT_TESTED:
                     miss[names.index(n)] = 0.0
@@ -856,13 +1167,58 @@ def train(a):
             for (n, v), L in zip(res.items(), lens):
                 bar = '#' * int(round(20 * min(v[1] / L, 1.0)))
                 print(f'    {n.replace("__unarmed", ""):18s} {bar:20s} {v[1]:4.1f} / {L:3.1f} s  speed {v[3]:4.1f} / {v[4]:3.1f} m/s  {v[0]:4.0%}{"  OK" if v[0] >= 0.99 else ""}', flush=True)
+            if a.curriculum:
+                cur['hist'].append([it, success])
+                if success > cur['best']:
+                    cur['best'] = success
+                    best_sd = {k: v.clone() for k, v in agent.state_dict().items()}
+                    torch.save(dict(agent=best_sd, it=it, success=success, cur=cur, meta=meta), os.path.join(run, 'best.pt'))
+                    torch.save(dict(agent=best_sd, it=it, success=success, cur=cur, meta=meta),
+                               os.path.join(run, f'best_{cur["stage"]}' + (f'_r{cur["radius"]:.1f}' if cur['stage'] == 'turn' else '') + '.pt'))
+                slope = plateau_slope(cur['hist'], it, a.plateau_win)
+                print(f'  curriculum: stage {cur["stage"]}' + (f' r {cur["radius"]:.1f} m' if cur['stage'] == 'turn' else '')
+                      + f', best {cur["best"]:.0%}, slope ' + (f'{slope:+.3f}' if slope is not None else '-') + ' /100 it', flush=True)
+                if (it - cur['stage_it'] >= a.min_stage and slope is not None and slope < a.plateau_slope
+                        and it - cur['gate_it'] >= a.plateau_win):
+                    cur['gate_it'] = it
+                    agent.load_state_dict(best_sd)            # plateaued: go on from the stage's best
+                    nxt, why = None, ''
+                    if cur['stage'] == 'track':
+                        nxt, why = ('func', 0.0), f'tracking plateaued (best {cur["best"]:.0%})'
+                    else:
+                        gres, _ = run_evals(agent, [gate_eval] + gate_turns)
+                        up = min(1.0 - v[6] for v in gres.values())
+                        gsc = float(np.mean([v[0] for v in gres.values()]))
+                        why = f'gate: upright {up:.0%} (worst clip), success {gsc:.0%} on {2 * gate_eval.S} runs a clip'
+                        if up >= a.gate_up and gsc >= a.gate_succ:
+                            if cur['stage'] == 'func':
+                                nxt = ('turn', a.r_start)
+                            elif cur['radius'] > a.r_min + 1e-6:
+                                nxt = ('turn', max(a.r_min, cur['radius'] * a.tighten))
+                            else:
+                                why += ' - the tightest radius is mastered'
+                        else:
+                            why += ' - not passed, training on'
+                    print(f'  == plateau: {why}', flush=True)
+                    log_ = json.load(open(stage_log)) if os.path.exists(stage_log) else []
+                    log_.append(dict(it=it, stage=cur['stage'], radius=cur['radius'], best=cur['best'], why=why,
+                                     next=None if nxt is None else dict(stage=nxt[0], radius=nxt[1])))
+                    json.dump(log_, open(stage_log, 'w'), indent=1)
+                    if nxt is not None:
+                        cur.update(stage=nxt[0], radius=nxt[1], stage_it=it, best=-1.0, hist=[], gate_it=it)
+                        set_stage(cur, env, all_evals, a.turn_share)
+                        env.reset(torch.arange(N, device=DEV))
+                        obs = env.obs()
+                        ep_len[:] = 0
+                        print(f'  == STAGE {cur["stage"]}' + (f', radius {cur["radius"]:.1f} m' if cur['stage'] == 'turn' else ''), flush=True)
             if report is None or report.poll() is not None:        # graphs + page: quick, every eval
                 report = start_report(run, False)
             if gifs and (gifjob is None or gifjob.poll() is not None):    # GIFs: about a minute, on their own
                 gifjob = start_report(run, True)
         rew = buf_r.mean().item()
         ep_s = float(np.mean(ends)) if ends else float('nan')
-        fell = float(np.mean(falls)) if falls else float('nan')
+        nf, ne = sum(x[0] for x in fwin), sum(x[1] for x in fwin)
+        fell = nf / ne if ne else float('nan')          # over the last 20 iterations
         std = agent.log_std.exp().mean().item()
         print(f'it {it:5d}  {total / 1e6:7.1f} M  {T * N / dt:8,.0f}/s  reward {rew:.3f}  episode {ep_s:4.1f} s  fell {fell:4.0%}  '
               f'lr {lr:.1e}  kl {kl:.4f}  std {std:.3f}  success {success:.0%} (held {held_s:.1f} s)', flush=True)
@@ -870,13 +1226,13 @@ def train(a):
                       round(success, 4), round(held_s, 3), temp if temp is not None else ''])
         logf.flush()
         if it % a.save_every == 0 or it == a.iters:
-            ck = dict(agent=agent.state_dict(), opt=opt.state_dict(), it=it, lr=lr, fail=fail.tolist(), miss=miss.tolist(), meta=meta)
+            ck = dict(agent=agent.state_dict(), opt=opt.state_dict(), it=it, lr=lr, fail=fail.tolist(), miss=miss.tolist(), meta=meta, cur=cur)
             torch.save(ck, os.path.join(run, 'latest.tmp'))
             os.replace(os.path.join(run, 'latest.tmp'), os.path.join(run, 'latest.pt'))
             if it % (a.save_every * 10) == 0:
                 torch.save(ck, os.path.join(run, f'iter{it:05d}.pt'))
         if os.path.exists(os.path.join(run, 'STOP')):
-            torch.save(dict(agent=agent.state_dict(), opt=opt.state_dict(), it=it, lr=lr, fail=fail.tolist(), miss=miss.tolist(), meta=meta),
+            torch.save(dict(agent=agent.state_dict(), opt=opt.state_dict(), it=it, lr=lr, fail=fail.tolist(), miss=miss.tolist(), meta=meta, cur=cur),
                        os.path.join(run, 'latest.pt'))
             print('STOP file: saved and stopped', flush=True)
             break
@@ -944,10 +1300,23 @@ def main():
     p.add_argument('--turn_p', type=float, default=0.0, help='share of episodes with an extra turn rate')
     p.add_argument('--turn_max', type=float, default=1.0, help='extra turn rate range (rad/s)')
     p.add_argument('--eval', default='')
+    p.add_argument('--init', default='', help='start the agent from this checkpoint (a new run)')
+    p.add_argument('--curriculum', action='store_true', help='track -> function -> steady-radius turns, tightened (see CURRICULUM)')
+    p.add_argument('--plateau_win', type=int, default=150, help='iterations the success slope is fitted over')
+    p.add_argument('--plateau_slope', type=float, default=0.02, help='plateau: success rises less than this per 100 iterations')
+    p.add_argument('--min_stage', type=int, default=200, help='iterations in a stage before it can end')
+    p.add_argument('--gate_succ', type=float, default=0.9, help='gate: mean success on the big eval (and 100 %% upright)')
+    p.add_argument('--gate_up', type=float, default=1.0, help='gate: the worst clip upright share on the big eval')
+    p.add_argument('--r_start', type=float, default=20.0, help='first turn radius (m)')
+    p.add_argument('--r_min', type=float, default=1.5, help='tightest turn radius (m)')
+    p.add_argument('--tighten', type=float, default=0.75, help='radius x this each time one is mastered')
+    p.add_argument('--ep_len', type=float, default=12.0, help='function / turn stages: seconds per episode (clips loop or hold past their end)')
+    p.add_argument('--turn_share', type=float, default=0.6, help='share of training episodes that turn (the rest straight)')
     a = p.parse_args()
-    global STARTS, START_P, TURN_P, TURN_MAX
+    global STARTS, START_P, TURN_P, TURN_MAX, EP_LEN
     STARTS = tuple(x for x in a.starts.split(',') if x)
     START_P, TURN_P, TURN_MAX = a.start_p, a.turn_p, a.turn_max
+    EP_LEN = a.ep_len
     if a.eval:
         evaluate(a.eval)
     else:

@@ -129,19 +129,16 @@ class ARAG_TestDirectorEntity : GenericEntity
 
 	protected int m_iSkinOrder = 0;	// not exposed for now
 
-	[Attribute("0", UIWidgets.ComboBox, "Replace: what happens to the soldier at 2 s", category: "Ragdoll", enums: { new ParamEnum("Wounded (taken over standing, keeps rifle)", "0"), new ParamEnum("Killed (the game kills him, ours takes over limp)", "1"), new ParamEnum("Standing (taken over upright)", "2"), new ParamEnum("NET TEST (the net on 7 soldiers - standing and walking starts, recorded to $profile:ARAG_Tests/<Test name>)", "7"), new ParamEnum("PLAYBACK (replays $profile:ARAG_Tests/<Test name> on skinned soldiers, looping)", "8"), new ParamEnum("JITTER LAB (Python drives it: jobs in $profile:ARAG_JitterLab - run jitterlab.py)", "6"), new ParamEnum("POSETEST (our solver: each Featherstone pose on its own soldier, plus the show of all of them)", "9"), new ParamEnum("TEST SUITE (menu: every test, its settings, run one / a suite / all; then: python release_test.py --eval latest)", "10"), new ParamEnum("FATE DESIGN (how soldiers go down: rules, fates, designed poses + reaches; play them out, save to the game)", "11") })]
+	[Attribute("0", UIWidgets.ComboBox, "Replace: what happens to the soldier at 2 s", category: "Ragdoll", enums: { new ParamEnum("Wounded (taken over standing, keeps rifle)", "0"), new ParamEnum("Killed (the game kills him, ours takes over limp)", "1"), new ParamEnum("Standing (taken over upright)", "2"), new ParamEnum("NET TEST (the net on 7 soldiers - standing and walking starts, recorded to $profile:ARAG_Tests/<Test name>)", "7"), new ParamEnum("PLAYBACK (replays $profile:ARAG_Tests/<Test name> on skinned soldiers, looping)", "8"), new ParamEnum("JITTER LAB (Python drives it: jobs in $profile:ARAG_JitterLab - run jitterlab.py)", "6"), new ParamEnum("POSETEST (our solver: each Featherstone pose on its own soldier, plus the show of all of them)", "9"), new ParamEnum("TEST SUITE (menu: every test, its settings, run one / a suite / all; then: python release_test.py --eval latest)", "10"), new ParamEnum("FATE DESIGN (how soldiers go down: rules, fates, designed poses + reaches; play them out, save to the game)", "11"), new ParamEnum("JOINT DESIGN (joint limits by eye on a floating soldier: pick a joint and a limit, he holds it; save to the skeleton's joint file)", "12") })]
 	protected int m_iRagReplaceMode;
 
 	[Attribute("1", UIWidgets.CheckBox, "OUR SOLVER: replaced ragdolls run on our Featherstone physics (exact joints, no jitter). Off = the old Bullet ragdoll", category: "Ragdoll")]
 	protected bool m_bFeatherstone;
 
-	[Attribute("0", UIWidgets.ComboBox, "REFERENCE MODEL every take-over and the recorder use", category: "Ragdoll", enums: { new ParamEnum("OLD (built from his idle stance - the shipped nets')", "0"), new ParamEnum("SYMMETRIC (null stance - the new teacher's)", "1") })]
-	protected int m_iRefModel;
-
 	[Attribute("1", UIWidgets.CheckBox, "BALANCE (test): EVERY take-over balances with the trained net - the test soldier and anyone shot / killed in game. Off = limp", category: "Ragdoll")]
 	protected bool m_bFsBalance;
 
-	[Attribute("$profile:ARAG_FsAmp.txt", UIWidgets.EditBox, "Balance net file: an AMP net (fs_distill.py, \"fsamp\") or the old linear net (e.g. $profile:ARAG_FsBalance.txt) - told apart by the file", category: "Ragdoll")]
+	[Attribute("$profile:ARAG_FsStudentWalk_09RL1.txt", UIWidgets.EditBox, "Balance net file: a command-only student (fs_student.py / fs_student_rl.py, \"fsstudent\", trained on the symmetric model; e.g. ARAG_FsStudentWalk_09RL1.txt the RL-tuned walk, ...WalkCrouchMoE.txt 4 experts + a gate, ...WalkCrouch128.txt the small 128-128 net). Old AMP nets (\"fsamp\") were trained on the removed OLD model and are refused", category: "Ragdoll")]
 	protected string m_sFsBalanceNet;
 
 	[Attribute("0 0 0", UIWidgets.Coords, "AMP goal velocity at take-over, m/s, his heading frame: x = right, z = forward (0 0 0 = stand; walking ~1.5 forward, sidestep ~1.0)", category: "Ragdoll")]
@@ -484,6 +481,13 @@ class ARAG_TestDirectorEntity : GenericEntity
 		{
 			// FATE DESIGN: the fate table and the pose library, edited and played out here
 			m_FateDesign = new ARAG_FateDesign();
+			m_FateDesign.Start(this);
+			return;
+		}
+		if (m_bRagReplace && m_iRagReplaceMode == 12)
+		{
+			// JOINT DESIGN: the anatomical joint limits, by eye (it is a FATE DESIGN screen: the same keys and rows)
+			m_FateDesign = new ARAG_JointDesign();
 			m_FateDesign.Start(this);
 			return;
 		}
@@ -855,10 +859,9 @@ class ARAG_TestDirectorEntity : GenericEntity
 		ARAG_RagdollSettings.s_Posture = m_RagPosture;
 		// the lab / NET TEST choose the solver and the fade per soldier: only while the director RUNS them
 		// ("Spawn test soldiers" on). Settings only (any world): our solver and the fade for every take-over
-		bool labRuns = m_bSpawnTest && m_bRagReplace && (m_iRagReplaceMode == 6 || m_iRagReplaceMode == 7 || m_iRagReplaceMode == 10 || m_iRagReplaceMode == 11);
+		bool labRuns = m_bSpawnTest && m_bRagReplace && (m_iRagReplaceMode == 6 || m_iRagReplaceMode == 7 || m_iRagReplaceMode == 10 || m_iRagReplaceMode == 11 || m_iRagReplaceMode == 12);
 		ARAG_RagdollSettings.s_bFeatherstone = m_bFeatherstone && !(m_bSpawnTest && m_bRagReplace && m_iRagReplaceMode == 6);
 		ARAG_RagdollSettings.s_bFsBalance = m_bFsBalance;
-		ARAG_RagdollSettings.s_iRefModel = m_iRefModel;
 		ARAG_RagdollSettings.s_sFsPolicy = m_sFsBalanceNet;
 		ARAG_RagdollSettings.s_vFsGoal = m_vFsGoal;
 		ARAG_RagdollSettings.s_bFsGoalFromMotion = m_bFsGoalFromMotion;

@@ -202,6 +202,11 @@ class ARAG_TestProbe
 	vector m_vWoundLoc;
 	int m_iGrabHand = -1;
 	ref array<int> m_aLinkErrN = {};
+	// the commands this frame (C cases; zero otherwise): velocity (world), turn rate, stance, ground friction
+	vector m_vCmdW;
+	float m_fCmdW;
+	float m_fCmdSt;
+	float m_fCmdMu = 1;
 
 	bool Open(string path, ARAG_RagdollEntity rag)
 	{
@@ -209,7 +214,7 @@ class ARAG_TestProbe
 		m_F = FileIO.OpenFile(path, FileMode.WRITE);
 		if (!m_F)
 			return false;
-		m_F.WriteLine("t,px,py,pz,vx,vy,vz,maxlink,ke,clear,touch,strength,asleep,failed,clamps,jerr_mean,jerr_max,gforce,hgt,grab,hands_head,fdt,mode");
+		m_F.WriteLine("t,px,py,pz,vx,vy,vz,maxlink,ke,clear,touch,strength,asleep,failed,clamps,jerr_mean,jerr_max,gforce,hgt,grab,hands_head,fdt,mode,cvx,cvz,cw,cst,mu");
 		return true;
 	}
 
@@ -322,7 +327,8 @@ class ARAG_TestProbe
 			asleep = 1;
 		m_F.WriteLine(string.Format("%1,%2,%3,%4,%5,%6,%7,%8,%9,", m_fT, pc[0], pc[1], pc[2], v[0], v[1], v[2], ms, ke)
 			+ string.Format("%1,%2,%3,%4,%5,%6,%7,%8,", clear, touch, strength, asleep, m_iFailed, fs.m_iClamped, jm, jx)
-			+ string.Format("%1,%2,%3,%4,%5,%6", fs.m_vForce[1] / (fs.TotalMass() * ARAG_FsRagdoll.G), pc[1] - org[1] - fs.SupportY(pc - org), Grab(fs), HandsHead(fs), dt, mode));
+			+ string.Format("%1,%2,%3,%4,%5,%6,", fs.m_vForce[1] / (fs.TotalMass() * ARAG_FsRagdoll.G), pc[1] - org[1] - fs.SupportY(pc - org), Grab(fs), HandsHead(fs), dt, mode)
+			+ string.Format("%1,%2,%3,%4,%5", m_vCmdW[0], m_vCmdW[2], m_fCmdW, m_fCmdSt, m_fCmdMu));
 		m_iRows++;
 	}
 
@@ -402,6 +408,15 @@ class ARAG_ReleaseCase
 	float m_fBlendDur;
 	bool m_bBlended;
 	float m_fPushAt = 0.05;	//!< s on our solver before the push
+	// STARTING STATE (S cases): the game moves him before the take-over, the net keeps doing it (goal = his motion)
+	string m_sMove = "";		//!< "fwd:1" = the game's walk forward (speed 1 walk, 2 run), "back" / "left" / "right"
+	bool m_bCrouch;			//!< crouched (the clips' dynamic stance 0.4) before the take-over
+	float m_fWalkUp = 2.5;		//!< s of the game's own motion before the take-over
+	bool m_bGoalMotion;		//!< the net's goal = his velocity at the take-over
+	// COMMANDS (C cases, as command_tests.py): a program of the character's commands over time on our solver
+	string m_sCmd = "";		//!< start_stop, speed_ramp, reversal, turn_spot, circle, crouch, crouch_walk, walk_crouch, walk
+	float m_fIceMu = 1;		//!< "walk" with ice: the ground's friction for 4.5-8.5 s
+	float m_fYaw;			//!< the character's heading (rad, atan2(x, z)), integrated by the turn-rate command
 	// run state
 	IEntity m_Soldier;
 	ARAG_RagdollEntity m_Rag;
@@ -697,6 +712,106 @@ class ARAG_ReleaseTest
 			c.m_fPushAt = 1.0;
 			c.m_fDur = 6;
 		}
+		else if (n.StartsWith("s1_") || n.StartsWith("s2_") || n.StartsWith("s3_"))
+		{
+			// STARTING STATES: the game walks / runs / crouches him for m_fWalkUp s, then ours; the net keeps his motion
+			// s1_walk_<dir> walking, s2_run_fwd running (faster than the net's trained range: what happens), s3_crouch_* crouched
+			c.m_vPos = ARAG_TestCourse.Station(0) - ARAG_TestCourse.s_vRight * (12 + slot * 4.0);
+			c.m_bNet = true;
+			c.m_bGoalMotion = true;
+			c.m_fDur = 6;
+			if (n == "s1_walk_fwd")
+				c.m_sMove = "fwd:1";
+			else if (n == "s1_walk_back")
+				c.m_sMove = "back:1";
+			else if (n == "s1_walk_left")
+				c.m_sMove = "left:1";
+			else if (n == "s1_walk_right")
+				c.m_sMove = "right:1";
+			else if (n == "s2_run_fwd")
+				c.m_sMove = "fwd:2";
+			else if (n == "s3_crouch_idle")
+				c.m_bCrouch = true;
+			else if (n == "s3_crouch_fwd")
+			{
+				c.m_bCrouch = true;
+				c.m_sMove = "fwd:1";
+			}
+			else
+				return null;
+		}
+		else if (n.StartsWith("c") && n.IndexOf("_") >= 2 && n.Substring(1, 1).ToInt() > 0)
+		{
+			// COMMANDS (command_tests.py in game): from standing, the character's commands change over time
+			c.m_vPos = ARAG_TestCourse.Station(0) - ARAG_TestCourse.s_vRight * 28;
+			c.m_bNet = true;
+			c.m_fDur = 12;
+			if (n == "c1_start_stop")
+			{
+				c.m_sCmd = "start_stop";
+				c.m_fDur = 15;
+			}
+			else if (n == "c2_speed_ramp")
+			{
+				c.m_sCmd = "speed_ramp";
+				c.m_fDur = 16;
+			}
+			else if (n == "c3_reversal")
+			{
+				c.m_sCmd = "reversal";
+				c.m_fDur = 20;
+			}
+			else if (n == "c4_turn_spot")
+				c.m_sCmd = "turn_spot";
+			else if (n == "c5_circle")
+			{
+				c.m_sCmd = "circle";
+				c.m_fDur = 16;
+			}
+			else if (n == "c6_crouch")
+				c.m_sCmd = "crouch";
+			else if (n == "c7_crouch_walk")
+			{
+				c.m_sCmd = "crouch_walk";
+				c.m_fDur = 16;
+			}
+			else if (n == "c8_walk_crouch")
+			{
+				c.m_sCmd = "walk_crouch";
+				c.m_fDur = 18;
+			}
+			else if (n == "c9_ice20" || n == "c9_ice10")
+			{
+				c.m_sCmd = "walk";
+				c.m_fIceMu = 0.2;
+				if (n == "c9_ice10")
+					c.m_fIceMu = 0.1;
+			}
+			else if (n.StartsWith("c10_"))
+			{
+				// walking up / down the 4 or 8 degree ramp of the slope patch
+				c.m_sCmd = "walk";
+				c.m_fDur = 9;
+				float st = Math.Tan(4 * Math.DEG2RAD);
+				if (n.EndsWith("8"))
+					st = Math.Tan(8 * Math.DEG2RAD);
+				bool down = n.StartsWith("c10_down");
+				float along = 3;
+				if (down)
+					along = ARAG_SlopePatch.LEN - 3;
+				vector sp;
+				vector uph;
+				float tu2;
+				if (!ARAG_SlopePatch.Spot(st, slot * 3.0 - 3.0, along, sp, uph, tu2))
+					return null;
+				c.m_vPos = sp;
+				c.m_vFwd = uph;
+				if (down)
+					c.m_vFwd = -uph;
+			}
+			else
+				return null;
+		}
 		else if (n.StartsWith("p1_"))
 		{
 			string pose = n.Substring(3, n.Length() - 3);
@@ -766,9 +881,15 @@ class ARAG_ReleaseTest
 		}
 		if (c.m_iState == 1)
 		{
-			// a second on his feet (the game settles him), then ours
-			if (c.m_fT < 1.0)
+			// a second on his feet (the game settles him), then ours; S cases: first the game moves / crouches him
+			float wait = 1.0;
+			if (c.m_sMove.Length() > 0 || c.m_bCrouch)
+				wait = 1.0 + c.m_fWalkUp;
+			if (c.m_fT < wait)
+			{
+				DriveGame(c);
 				return;
+			}
 			vector so = c.m_Soldier.GetOrigin();
 			c.m_fSurfaceY = so[1];
 			c.m_Rag = ARAG_RagdollEntity.ReplaceCharacter(c.m_Soldier, false, false);
@@ -785,9 +906,10 @@ class ARAG_ReleaseTest
 			if (c.m_bNet)
 			{
 				c.m_Rag.m_sFsPolicy = ARAG_RagdollSettings.s_sFsPolicy;
-				c.m_Rag.m_bFsGoalFromMotion = false;
+				c.m_Rag.m_bFsGoalFromMotion = c.m_bGoalMotion;
 				c.m_Rag.m_vFsGoal = c.m_vGoal;
 			}
+			c.m_fYaw = Math.Atan2(c.m_vFwd[0], c.m_vFwd[2]);
 			c.m_Rag.m_sTag = c.m_sName;
 			c.m_iState = 2;
 			c.m_fT = 0;
@@ -851,10 +973,127 @@ class ARAG_ReleaseTest
 				d.Add(ARAG_FsPose.ByName(c.m_sPose));
 				c.m_Rag.m_FsPose = d;
 			}
+			if (c.m_sCmd.Length() > 0)
+				Command(c, dt);
 			c.m_Probe.Frame(dt);
 			if (c.m_fT >= c.m_fDur)
 				End(c, "");
 		}
+	}
+
+	//! S cases before the take-over: the game's own walk / run (his controller, every frame) and crouch
+	protected void DriveGame(ARAG_ReleaseCase c)
+	{
+		SCR_ChimeraCharacter ch = SCR_ChimeraCharacter.Cast(c.m_Soldier);
+		if (!ch || !ch.GetCharacterController())
+			return;
+		CharacterControllerComponent cc = ch.GetCharacterController();
+		if (c.m_bCrouch)
+		{
+			// the crouch the clips were recorded in: dynamic stance 0.4 (ForceStance alone keeps him standing)
+			cc.ForceStance(ECharacterStance.CROUCH);
+			cc.SetDynamicStance(0.4);
+		}
+		if (c.m_sMove.Length() == 0 || c.m_fT < 0.5)
+			return;
+		array<string> parts = {};
+		c.m_sMove.Split(":", parts, true);
+		float speed = 1;
+		if (parts.Count() > 1)
+			speed = parts[1].ToFloat();
+		vector dir = vector.Forward;
+		if (parts[0] == "back")
+			dir = vector.Forward * -1;
+		else if (parts[0] == "left")
+			dir = vector.Right * -1;
+		else if (parts[0] == "right")
+			dir = vector.Right;
+		cc.SetMovement(speed, dir);
+	}
+
+	//! 0 before t0, 1 after t0 + dur, sin^2 between (command_tests.ramp)
+	protected static float Ease(float t, float t0, float dur)
+	{
+		float u = Math.Clamp((t - t0) / dur, 0, 1);
+		float s = Math.Sin(0.5 * Math.PI * u);
+		return s * s;
+	}
+
+	//! C cases, every frame: the character's commands at this moment -> the net (velocity in the character frame
+	//! turned to world by his heading, turn rate, stance) and the ground's friction. Every velocity / turn change
+	//! eases over 2 s as in command_tests.py; the stance switches at once, as the game's does.
+	protected void Command(ARAG_ReleaseCase c, float dt)
+	{
+		float t = c.m_fT;
+		float E = 2.0;
+		float VW = 1.47;		// the walk clips' speed (m/s)
+		float VC = 1.22;		// crouch_fwd's
+		float vr = 0;
+		float vf = 0;
+		float w = 0;
+		float st = 0;
+		float mu = 1;
+		switch (c.m_sCmd)
+		{
+			case "start_stop":		// standing 1.5 s, forward, cross-fade to right at 6.5 s, stop at 11.5 s
+				vf = VW * (Ease(t, 1.5, E) - Ease(t, 6.5, E));
+				vr = 0.98 * (Ease(t, 6.5, E) - Ease(t, 11.5, E));
+				break;
+			case "speed_ramp":		// 0 -> 1.3 x walking over 1-7 s, held, back to 0 over 9-15 s
+				vf = 1.3 * VW * (Ease(t, 1, 6) - Ease(t, 9, 6));
+				break;
+			case "reversal":		// forward / back every 4 s (2 s change, 2 s held), stop at 17 s
+				vf = VW * (Ease(t, 1, E) - 2 * Ease(t, 5, E) + 2 * Ease(t, 9, E) - 2 * Ease(t, 13, E) + Ease(t, 17, E));
+				break;
+			case "turn_spot":		// standing, 1 rad/s turn from 1 s to 9 s
+				w = Ease(t, 1, E) - Ease(t, 9, E);
+				break;
+			case "circle":			// walking from 1 s, into a 4 m circle to the left from 4 s
+				vf = VW * Ease(t, 1, E);
+				w = VW / 4.0 * Ease(t, 4, E);
+				break;
+			case "crouch":			// crouch at 1.5 s, stand at 8 s, in place
+				if (t >= 1.5 && t < 8)
+					st = 1;
+				break;
+			case "crouch_walk":		// crouch at 1 s, crouch-walk forward 4-10 s, stand at 13 s
+				if (t >= 1 && t < 13)
+					st = 1;
+				vf = VC * (Ease(t, 4, E) - Ease(t, 10, E));
+				break;
+			case "walk_crouch":		// walking from 1 s, crouch at 5 s, stand at 10 s, stop at 14 s
+				vf = VW * (Ease(t, 1, E) - Ease(t, 14, E));
+				if (t >= 5 && t < 10)
+					st = 1;
+				break;
+			case "walk":			// walking from 1 s (ice: the friction drops 4.5-8.5 s)
+				vf = VW * Ease(t, 1, E);
+				if (t >= 4.5 && t < 8.5)
+					mu = c.m_fIceMu;
+				break;
+		}
+		ARAG_FsAmpPolicy amp = c.m_Rag.m_FsAmp;
+		ARAG_FsStudentPolicy stu = ARAG_FsStudentPolicy.Cast(amp);
+		// the character's heading: the student's own (it integrates the same turn rate), else ours
+		c.m_fYaw = c.m_fYaw + w * dt;
+		if (stu)
+		{
+			stu.m_fCharW = w;
+			c.m_fYaw = stu.CharYaw();
+		}
+		vector fw = Vector(Math.Sin(c.m_fYaw), 0, Math.Cos(c.m_fYaw));
+		vector rt = Vector(Math.Cos(c.m_fYaw), 0, -Math.Sin(c.m_fYaw));
+		vector vw = rt * vr + fw * vf;
+		if (amp && !c.m_Rag.m_bFalling)
+		{
+			amp.m_vGoalW = vw;
+			amp.m_fStance = st;
+		}
+		c.m_Rag.m_Fs.m_fMu = mu;
+		c.m_Probe.m_vCmdW = vw;
+		c.m_Probe.m_fCmdW = w;
+		c.m_Probe.m_fCmdSt = st;
+		c.m_Probe.m_fCmdMu = mu;
 	}
 
 	//! a bullet-like hit through the ragdoll's REAL hit path (impulse + the net's hit inputs), at a point in
@@ -962,6 +1201,12 @@ class ARAG_ReleaseRun
 	protected static ref array<string> BATCHES = {
 		"world|w0_trace", "world|w2_flat", "world|w2_r4", "world|w2_r8", "world|w3_slab", "world|w4_wall", "world|w4_table", "world|w4_stairs",
 		"poses|p1_fetal", "poses|p1_hands_to_face", "poses|p1_protective_curl", "poses|p1_brace", "poses|p1_standing", "poses|p1_attention",
+		"poses|p1_face_cover", "poses|p1_neck_grab_l", "poses|p1_side_grab_l", "poses|p1_side_grab_r", "poses|p1_kick", "poses|p1_leg_pump",
+		"starts|s1_walk_fwd", "starts|s1_walk_back", "starts|s1_walk_left", "starts|s1_walk_right", "starts|s2_run_fwd",
+		"starts|s3_crouch_idle", "starts|s3_crouch_fwd",
+		"commands|c1_start_stop", "commands|c2_speed_ramp", "commands|c3_reversal", "commands|c4_turn_spot", "commands|c5_circle",
+		"commands|c6_crouch", "commands|c7_crouch_walk", "commands|c8_walk_crouch", "commands|c9_ice20", "commands|c9_ice10",
+		"commands|c10_up4", "commands|c10_down4", "commands|c10_up8", "commands|c10_down8",
 		"net|n3_shove20", "net|n3_shove40", "net|f9_fall_net", "net|f9_fall_nofallnet",
 		"net|n1_fwd", "net|n1_back", "net|n1_left", "net|n1_right",
 		"net|n4_back10", "net|n4_back20", "net|n4_back40", "net|n4_back60", "net|n4_back80", "net|n4_side40",

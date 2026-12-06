@@ -1,4 +1,4 @@
-"""SYMMETRIC SOLES for a solver model file (ARAG_FsRef.txt and copies).
+"""SYMMETRIC SOLES for a solver model file (the idle capture ARAG_FsRefIdle.txt and copies).
 
 The game builds each foot's four sole spheres LEVEL ON THE GROUND in the build pose (ARAG_Ragdoll StartFeatherstone).
 The reference is built from the soldier's idle stance, where his left foot rests rolled ~12 deg on its edge: that

@@ -1,6 +1,6 @@
 """SYMMETRIC REFERENCE MODEL: the solver model rebuilt left/right symmetric, in a NULL STANCE (T-pose).
 
-The game builds its reference model (ARAG_FsRef.txt) from the soldier's IDLE STANCE: link frames at odd fixed
+The game's recorder captures a model (ARAG_FsRefIdle.txt, mocap --capture_idle) from the soldier's IDLE STANCE: link frames at odd fixed
 angles to the bones, the left foot rolled and turned out, the limbs twisted unevenly - so left and right differ
 (the old ankle hinges sit 12 / 2 deg off the knee axes, the elbow axes 34 deg from mirror). This builds a model
 where they cannot differ:
@@ -32,7 +32,7 @@ import refmodel_io as rio
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.normpath(os.path.join(HERE, '..', 'addons', 'ActiveRagdoll', 'ARAG_Data'))
-SRC = os.path.normpath(os.path.join(HERE, '..', 'profile', 'ARAG_FsRef.txt'))   # the game's (what it records in)
+SRC = os.path.normpath(os.path.join(HERE, '..', 'profile', 'ARAG_FsRefIdle.txt'))   # the recorder's raw idle capture (mocap --capture_idle)
 OUT = os.path.join(DATA, 'ARAG_FsRefSym.txt')
 
 MX = np.diag([-1.0, 1.0, 1.0])
@@ -350,9 +350,9 @@ def main():
         return
     rio.write(new, OUT)
     print('\nwrote', OUT)
-    # the joint table for it (fs_joints with ARAG_REF=sym)
+    # the joint table for it
     import subprocess
-    env = dict(os.environ, ARAG_REF='sym')
+    env = dict(os.environ)
     subprocess.run([sys.executable, os.path.join(HERE, 'fs_joints.py')], env=env, check=True)
 
 

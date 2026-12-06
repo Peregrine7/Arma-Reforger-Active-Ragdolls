@@ -22,7 +22,7 @@ class ARAG_TestParam
 
 class ARAG_TestMenu
 {
-	static const ref array<string> SUITES = {"world", "poses", "net", "load"};
+	static const ref array<string> SUITES = {"world", "poses", "net", "starts", "commands", "load"};
 	//! what each test checks, by name prefix (first match wins)
 	static const ref array<string> DESC = {
 		"w0_|Trace diagnostic: which trace query / layer / flags hit the course slab.",
@@ -39,6 +39,19 @@ class ARAG_TestMenu
 		"n6_|Walking with a hit every second: stays up, keeps walking.",
 		"n7_|A weak pose blended over the net: stays up (hands to face: hands come closer).",
 		"f9_|Knocked over from the side: fall net vs the walk net only (soft landing).",
+		"s1_|Walking when we take over (the game walks him 2.5 s): the net keeps walking at his speed, stays up.",
+		"s2_|Running when we take over (faster than the net was trained on): what happens - no solver failure.",
+		"s3_|Crouched when we take over (still or crouch-walking): stays crouched, stays up.",
+		"c1_|Commands: standing, walk forward, cross-fade to walking right, stop (every change eased over 2 s).",
+		"c2_|Commands: forward speed ramped 0 -> 1.3x walking -> 0 over 6 s ramps.",
+		"c3_|Commands: forward / back reversals every 4 s.",
+		"c4_|Commands: turn on the spot at 1 rad/s (the student net turns; AMP nets have no turn input).",
+		"c5_|Commands: walking into a 4 m circle to the left.",
+		"c6_|Commands: crouch and stand up in place (the stance switches at once).",
+		"c7_|Commands: crouch, crouch-walk forward, stop, stand up.",
+		"c8_|Commands: walking, crouch while walking, stand up while walking, stop.",
+		"c9_|Commands: walking, the ground's friction drops to 0.2 / 0.1 for 4 s.",
+		"c10_|Commands: walking up / down the 4 or 8 degree ramp.",
 		"l1_|LOAD: 8 soldiers on the net at once, each shoved: falls and frame time."};
 
 	protected static ref map<string, float> s_mSet;	//!< "test|key" -> value (this session)

@@ -39,7 +39,7 @@ class ARAG_FsLink
 	bool m_bLim;
 	vector m_vLo;			//!< limits, rad (x flex, y twist, z side); a hinge uses [0]
 	vector m_vHi;
-	// ANATOMICAL joint (ARAG_FsJoints.txt, fs_joints.py): 1 ball = swing-twist cone, 2 hinge = soft stops on m_vLo / Hi
+	// ANATOMICAL joint (ARAG_FsJointsSym.txt, fs_joints.py): 1 ball = swing-twist cone, 2 hinge = soft stops on m_vLo / Hi
 	int m_iAnat;
 	vector m_vAn;			//!< ball: the segment's NEUTRAL direction (rest coords)
 	vector m_vAf;			//!< ball: flex axis (+ forward)
@@ -134,6 +134,7 @@ class ARAG_FsRagdoll
 	float m_fMu = 1;
 	float m_fGround;		//!< OUR contact plane (local y): the real ground + skin (flat mode)
 	bool m_bTerrain;		//!< follow the TERRAIN under each sphere (height + slope) instead of the flat plane
+	bool m_bFlat;			//!< the training's ground: a flat plane at local y 0 (contacts at m_fGround, the net's height above 0) - the eval replay
 	float m_fSkin = 0.003;	//!< our contact surface this far above the real ground
 	bool m_bWorld;			//!< world-object contacts on (ARAG_FsWorld fills them)
 	static float WORLD_K = 0.5;		//!< world-object contact stiffness, x the ground's
@@ -413,6 +414,8 @@ class ARAG_FsRagdoll
 	//! the real ground under a LOCAL point (local y)
 	float GroundY(vector pLocal)
 	{
+		if (m_bFlat)
+			return 0;
 		// the terrain - or a SLOPE PATCH ramp above it (test ramps: the same surface the game's characters walk on)
 		vector w = pLocal + m_vOrigin;
 		return ARAG_SlopePatch.GroundAt(GetGame().GetWorld(), w) - m_vOrigin[1];
@@ -1034,6 +1037,33 @@ class ARAG_FsRagdoll
 		m_fSkin = skin;
 		m_bTerrain = true;
 		BuildPairs();
+	}
+
+	//! link frames (m_R, m_vP) from the CURRENT state. A Step leaves them at the state it started from (one step
+	//! old); this brings them up to date (the next Step recomputes them anyway, so the physics is unchanged)
+	void Kinematics()
+	{
+		int n = m_aL.Count();
+		for (int i = 0; i < n; i++)
+		{
+			ARAG_FsLink l = m_aL[i];
+			if (l.m_iType == 0)
+			{
+				QRot(l.m_Q, l.m_R);
+				l.m_vP = l.m_vPos;
+				continue;
+			}
+			ARAG_FsLink p = m_aL[l.m_iParent];
+			vector Rq[3];
+			if (l.m_iType == 1)
+				QRot(l.m_Q, Rq);
+			else
+				AxisRot(l.m_vAxis, l.m_fAng, Rq);
+			vector Rj[3];
+			Mul(l.m_Rr, Rq, Rj);
+			Mul(p.m_R, Rj, l.m_R);
+			l.m_vP = p.m_vP + MV(p.m_R, l.m_vTree);
+		}
 	}
 
 	//! a link frame as an ENTITY matrix (axes as mat[0..2], world): valid after a Step

@@ -240,10 +240,7 @@ def make_default(src):
     bundle = os.path.join(HERE, '..', 'addons', 'ActiveRagdoll', 'ARAG_Data')
     os.makedirs(bundle, exist_ok=True)
     shutil.copy(src, os.path.join(bundle, 'ARAG_FsAmp.txt'))
-    ref = os.path.join(PROFILE, 'ARAG_FsRef.txt')
-    if os.path.exists(ref):
-        shutil.copy(ref, os.path.join(bundle, 'ARAG_FsRef.txt'))
-    print('[test] bundled with the addon: addons/ActiveRagdoll/ARAG_Data/ARAG_FsAmp.txt (+ ARAG_FsRef.txt)', flush=True)
+    print('[test] bundled with the addon: addons/ActiveRagdoll/ARAG_Data/ARAG_FsAmp.txt (an AMP net: the game refuses those now - students only)', flush=True)
 
 
 def distil(ckpt, name, slope=0.25):

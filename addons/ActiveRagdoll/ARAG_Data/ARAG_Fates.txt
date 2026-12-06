@@ -1,25 +1,27 @@
 # Active Ragdoll fate table (director FATE DESIGN). Fates are timelines of phases. Rules: the FIRST match wins.
-fate|name=limp
+fate|name=limp|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=limp|driver=limp|motion=|dur=0|dur_max=0|str=0|blend=|blend_w=0.3
-fate|name=killed_net_sidel
+fate|name=killed_net_sidel|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=killed_net_sidel|driver=net|motion=random|dur=0.01|dur_max=0.0499999|str=1|blend=|blend_w=0.3
 phase|fate=killed_net_sidel|driver=net|motion=keep|dur=2.35|dur_max=2.35|str=0|blend=SIDE GRAB L|blend_w=1
-fate|name=incap_net_sider
-phase|fate=incap_net_sider|driver=net|motion=|dur=0.01|dur_max=0.3|str=1|blend=|blend_w=0.3
-phase|fate=incap_net_sider|driver=net|motion=|dur=4|dur_max=4|str=0|blend=SIDE GRAB R|blend_w=1
-fate|name=incap_neck
+fate|name=incap_net_sider|goal=inherit|goal_hold=0|goal_fade=1.5
+phase|fate=incap_net_sider|driver=net|motion=|dur=0.81|dur_max=1.71|str=1|blend=|blend_w=0.3
+phase|fate=incap_net_sider|driver=net|motion=|dur=1.6|dur_max=2|str=0.2|blend=FACE COVER|blend_w=0.9
+phase|fate=incap_net_sider|driver=net|motion=keep|dur=3.1|dur_max=3.1|str=0.1|blend=ATTENTION|blend_w=1
+phase|fate=incap_net_sider|driver=net|motion=keep|dur=0.900002|dur_max=1.3|str=0|blend=FETAL|blend_w=1
+fate|name=incap_neck|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=incap_neck|driver=net|motion=CLUTCH NECK|dur=1.31|dur_max=3|str=1|blend=NECK GRAB L|blend_w=1
 phase|fate=incap_neck|driver=limp|motion=keep|dur=3.5|dur_max=3.5|str=0|blend=|blend_w=0.3
-fate|name=stomach
+fate|name=stomach|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=stomach|driver=net|motion=WRITHE|dur=0.71|dur_max=1.4|str=1|blend=STOMACH_GRAB|blend_w=1
 phase|fate=stomach|driver=net|motion=keep|dur=0.71|dur_max=1.21|str=0|blend=STOMACH_GRAB|blend_w=1
-fate|name=incap_neck_clutch
+fate|name=incap_neck_clutch|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=incap_neck_clutch|driver=net|motion=CLUTCH NECK|dur=6.31|dur_max=8.00999|str=0.2|blend=CLUTCH NECK|blend_w=1
-fate|name=short_kick
+fate|name=short_kick|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=short_kick|driver=pose|motion=KICK|dur=0.01|dur_max=0.4|str=1|blend=KICK|blend_w=0.3
 phase|fate=short_kick|driver=pose|motion=KICK|dur=0.21|dur_max=0.5|str=0|blend=KICK|blend_w=0.3
 phase|fate=short_kick|driver=net|motion=keep|dur=0.71|dur_max=1.21|str=0|blend=|blend_w=0.3
-fate|name=short_stiffen
+fate|name=short_stiffen|goal=inherit|goal_hold=0|goal_fade=1.5
 phase|fate=short_stiffen|driver=net|motion=ATTENTION|dur=0.0999999|dur_max=0.5|str=1|blend=ATTENTION|blend_w=1
 phase|fate=short_stiffen|driver=net|motion=keep|dur=0.500001|dur_max=1|str=0|blend=|blend_w=0.3
 rule|state=killed|cause=bullet|zone=head|trained=any|fates=incap_neck_clutch:30,short_kick:40
@@ -27,3 +29,4 @@ rule|state=incap|cause=bullet|zone=stomach|trained=any|fates=incap_net_sider:100
 rule|state=incap|cause=any|zone=head|trained=any|fates=incap_neck:100
 rule|state=incap|cause=any|zone=any|trained=any|fates=incap_net_sider:75,incap_neck:25
 rule|state=killed|cause=any|zone=any|trained=any|fates=stomach:60,short_kick:70,killed_net_sidel:50,short_stiffen:70
+rule|state=incap|cause=other|zone=any|trained=any|fates=incap_net_sider:100

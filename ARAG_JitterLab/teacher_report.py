@@ -10,6 +10,7 @@ Outputs: <vault>/Neural Net/Runs/<run>.md, <vault>/media/runs/<run>__*.png / *.g
 """
 import csv
 import json
+import run_names as RN
 import os
 import sys
 import time
@@ -115,7 +116,7 @@ def clips_png(run, ev, path):
     cmap = LinearSegmentedColormap.from_list('seq', SEQ)
     fig, ax = plt.subplots(figsize=(min(14, 6.5 + 0.12 * len(its)), 0.32 * len(clips) + 1.4))
     im = ax.imshow(M, aspect='auto', cmap=cmap, vmin=0, vmax=1, interpolation='nearest')
-    ax.set_yticks(range(len(clips)), [c.replace('__unarmed', '') for c in clips])
+    ax.set_yticks(range(len(clips)), [clip_label(c) for c in clips])
     step = max(1, len(its) // 12)
     ax.set_xticks(range(0, len(its), step), [str(its[i]) for i in range(0, len(its), step)])
     ax.set_xlabel('iteration (eval)')
@@ -166,7 +167,7 @@ def per_clip_png(run, ev, path):
             y = np.array([fnum(r, 's_' + key) for r in rows])
             if np.isfinite(y).any():
                 ax.plot(it, y, color=CAT[k], lw=1.4, marker='o', ms=2.5, label=lab)
-        ax.set_title(c.replace('__unarmed', ''), loc='left')
+        ax.set_title(clip_label(c), loc='left')
         ax.set_ylim(-0.03, 1.03)
         for sp in ('top', 'right'):
             ax.spines[sp].set_visible(False)
@@ -193,7 +194,7 @@ def rgb_png(run, ev, path):
             M[clips.index(r['clip']), its.index(int(fnum(r, 'it')))] = np.clip(v, 0, 1)
     fig, ax = plt.subplots(figsize=(min(14, 6.5 + 0.12 * len(its)), 0.32 * len(clips) + 1.6))
     ax.imshow(M, aspect='auto', interpolation='nearest')
-    ax.set_yticks(range(len(clips)), [c.replace('__unarmed', '') for c in clips])
+    ax.set_yticks(range(len(clips)), [clip_label(c) for c in clips])
     step = max(1, len(its) // 12)
     ax.set_xticks(range(0, len(its), step), [str(its[i]) for i in range(0, len(its), step)])
     ax.set_xlabel('iteration (eval)')
@@ -222,8 +223,24 @@ def swatch(v):
     return f'<span style="background:{c};padding:1px 14px;border:1px solid #ccc;border-radius:3px">&nbsp;</span>'
 
 
+GIF_PROCS = 4          # GIFs drawn in parallel
+
+
+def clip_label(c):
+    """a clip / category for people: walk_fwd, walk_fwd ↺ left turn, walk_fwd ↻ right turn"""
+    return c.replace('__unarmed', '').replace('__turnL', ' ↺ left turn').replace('__turnR', ' ↻ right turn')
+
+
+def rot_xz(V, a):
+    """turn (x, z) vectors by heading angle a (yaw = atan2(x, z) convention): heading psi -> psi + a"""
+    x, z = V[..., 0].copy(), V[..., 1].copy()
+    ca, sa = np.cos(a), np.sin(a)
+    return np.stack([x * ca + z * sa, -x * sa + z * ca], -1)
+
+
 def gif(run, npz, k, path):
     from matplotlib.animation import FuncAnimation, PillowWriter
+    from matplotlib.patches import Wedge
     sim, ref, live, par = npz['sim'][:, k].astype(np.float32), npz['ref'][:, k].astype(np.float32), npz['live'][:, k], npz['par']
     name = str(npz['names'][k])
     dt = float(npz['dt'])
@@ -232,11 +249,25 @@ def gif(run, npz, k, path):
     last = min(len(sim), n_live + (int(0.5 / dt) if fell else 0))     # past the clip's end the clip would freeze
     sim, ref = sim[:last], ref[:last]
     # side view along the clip's travel (or world x when it barely moves)
-    d = ref[-1, 0, [0, 2]] - ref[0, 0, [0, 2]]
-    fwd = d / np.linalg.norm(d) if np.linalg.norm(d) > 0.3 else np.array([1.0, 0.0])
-    side = np.array([-fwd[1], fwd[0]])
+    d = ref[min(len(ref) - 1, 30), 0, [0, 2]] - ref[0, 0, [0, 2]]       # its first second (loops jump back later)
+    fwd0 = d / np.linalg.norm(d) if np.linalg.norm(d) > 0.3 else np.array([1.0, 0.0])
+    cue = 'pdes' in npz            # function / turn runs: the commanded path + facing cues
+    turn = float(npz['turn'][k]) if cue else 0.0
+    xy = (npz['xyaw'][:last, k].astype(np.float64) if 'xyaw' in npz else turn * dt * np.arange(last))   # heading the commands added (turns, loop seams)
+    if cue:
+        # the clip is only a cue: drawn on him (pelvis to pelvis), turned with the commands
+        piv = ref[:, :1, [0, 2]]
+        loc = rot_xz(ref[:, :, [0, 2]] - piv, xy[:, None])
+        ref = ref.copy()
+        ref[:, :, [0, 2]] = loc + sim[:, :1, [0, 2]]
+        pd = npz['pdes'][:last, k][:, [0, 2]]
+        face, cface = npz['face'][:last, k], npz['cface'][:last, k]
+        free = 0.6
     segs = [(p, i) for i, p in enumerate(par) if p >= 0]
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(6.8, 3.4), gridspec_kw={'width_ratios': [1.4, 1], 'wspace': 0.3})
+    if cue:
+        fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(10.2, 3.6), gridspec_kw={'width_ratios': [1.4, 1, 1.3], 'wspace': 0.3})
+    else:
+        fig, (a1, a2) = plt.subplots(1, 2, figsize=(6.8, 3.4), gridspec_kw={'width_ratios': [1.4, 1], 'wspace': 0.3})
     ttl = fig.suptitle('', fontsize=9, x=0.02, ha='left')
     lines = {}
     for ax, nm in ((a1, 'side'), (a2, 'front')):
@@ -247,29 +278,68 @@ def gif(run, npz, k, path):
         ax.axhline(0, color=INK2, lw=1)
         lines[nm] = ([ax.plot([], [], color=GHOST, lw=2, solid_capstyle='round')[0] for _ in segs],
                      [ax.plot([], [], color=SERIES, lw=2, solid_capstyle='round')[0] for _ in segs])
-    fig.text(0.98, 0.02, 'blue: net   grey: clip', ha='right', fontsize=7, color=INK2)
+    if cue:
+        r_ = float(npz['radius'])
+        a3.set_aspect('equal')
+        a3.set_title('top: commanded path (dashed) and facing' + (f', radius {r_:.1f} m' if turn else ', straight'),
+                     loc='left', fontsize=8, fontweight='normal', color=INK2)
+        a3.tick_params(labelsize=7)
+        a3.grid(True, color=GRID, lw=0.8)
+        a3.plot(pd[:, 0], pd[:, 1], color=INK, lw=1.2, ls='--')
+        pel = sim[:, 0, [0, 2]]
+        allp = np.concatenate([pd, pel])
+        lo, hi = allp.min(0) - 0.8, allp.max(0) + 0.8
+        c_, h_ = (lo + hi) / 2, max(hi - lo) / 2
+        a3.set_xlim(c_[0] - h_, c_[0] + h_)
+        a3.set_ylim(c_[1] - h_, c_[1] + h_)
+        trail, = a3.plot([], [], color=SERIES, lw=2)
+        dot, = a3.plot([], [], 'o', color=SERIES, ms=5)
+        tgt, = a3.plot([], [], 'o', mfc='white', mec=INK, ms=5)
+        AL = 0.18 * h_                      # arrow / wedge length: a share of the view
+        wedge = Wedge((0, 0), AL, 0, 0, color=INK2, alpha=0.18, lw=0)
+        a3.add_patch(wedge)
+        arr_c, = a3.plot([], [], color=INK, lw=2)
+        arr_s, = a3.plot([], [], color='#f47230', lw=2.5)
+    fig.text(0.98, 0.02, 'blue: net   grey: clip (the cue)' + ('   top: ○ where the commands put him, shaded = facing allowed, '
+             'black = commanded facing, orange = his facing' if cue else ''), ha='right', fontsize=7, color=INK2)
 
     def h(P, axis):
         return P[:, [0, 2]] @ axis
 
     def draw(f):
+        fwd = rot_xz(fwd0, xy[f]) if cue else fwd0
+        side = np.array([-fwd[1], fwd[0]])
         for nm, ax, axis in (('side', a1, fwd), ('front', a2, side)):
-            cen = float(h(ref[f, :1], axis)[0])
+            cen = float(h((sim if cue else ref)[f, :1], axis)[0])
             for (g_l, s_l), (p, i) in zip(zip(*lines[nm]), segs):
                 for L, X in ((g_l, ref[f]), (s_l, sim[f])):
                     x = h(X[[p, i]], axis)
                     L.set_data(x, X[[p, i], 1])
             ax.set_xlim(cen - (1.4 if nm == 'side' else 1.0), cen + (1.4 if nm == 'side' else 1.0))
+        if cue:
+            P0 = sim[f, 0, [0, 2]]
+            trail.set_data(sim[:f + 1, 0, 0], sim[:f + 1, 0, 2])
+            dot.set_data([P0[0]], [P0[1]])
+            tgt.set_data([pd[f, 0]], [pd[f, 1]])
+            L_ = AL
+            arr_c.set_data([P0[0], P0[0] + L_ * np.sin(cface[f])], [P0[1], P0[1] + L_ * np.cos(cface[f])])
+            arr_s.set_data([P0[0], P0[0] + L_ * np.sin(face[f])], [P0[1], P0[1] + L_ * np.cos(face[f])])
+            # matplotlib angles: degrees from +x, counter-clockwise; heading psi points along (sin psi, cos psi)
+            mid = np.degrees(np.arctan2(np.cos(cface[f]), np.sin(cface[f])))
+            wedge.set_center((P0[0], P0[1]))
+            wedge.set_theta1(mid - np.degrees(free))
+            wedge.set_theta2(mid + np.degrees(free))
         state = 'tracking' if f < n_live else ('FELL' if n_live < len(live) and not live[-1] else 'clip over')
-        ttl.set_text(f'{name.replace("__unarmed", "")}  t {f * dt:4.1f} s  {state}   (eval at iteration {int(npz["it"])})')
+        extra = f'  off path {np.linalg.norm(sim[f, 0, [0, 2]] - pd[f]):.2f} m' if cue else ''
+        ttl.set_text(f'{clip_label(name)}  t {f * dt:4.1f} s  {state}{extra}   (eval at iteration {int(npz["it"])})')
         return []
-    anim = FuncAnimation(fig, draw, frames=range(0, last, 2))
+    anim = FuncAnimation(fig, draw, frames=range(0, last, 3))
     fig.tight_layout(rect=(0, 0.04, 1, 0.94))
-    anim.save(path, writer=PillowWriter(fps=15))
+    anim.save(path, writer=PillowWriter(fps=10))
     plt.close(fig)
 
 
-def page(run, prog, ev, gifs, started):
+def page(run, prog, ev, gifs, started, meta=None):
     last = prog[-1] if prog else {}
     its = sorted({int(float(r['it'])) for r in ev})
     latest = [r for r in ev if its and int(float(r['it'])) == its[-1]]
@@ -280,11 +350,22 @@ def page(run, prog, ev, gifs, started):
     f = lambda k, fmt: (fmt.format(float(last[k])) if last.get(k) not in (None, '') else '-')
     L = ['---', 'cssclasses:', '  - full-width', '---', f'Date: {time.strftime("%Y-%m-%d")}', f'Title: {run}',
          'Tags: #active-ragdoll #training #run', '', f'# Run: {run}', '',
-         f'Back to [[Training Plan]] · written by `teacher_report.py` after every eval; refresh the page to update.', '',
+         'Back to [[Training Plan]] · ' + (f'student of {RN.teacher_link(meta)} · ' if meta and meta.get('teacher') else '')
+         + 'written by `teacher_report.py` after every eval; refresh the page to update.', '',
          '| iteration | decisions | running | success | held (avg) | speed | GPU | updated |', '|---|---|---|---|---|---|---|---|',
          f'| {f("it", "{:.0f}")} | {f("decisions", "{:,.0f}")} | {hours:.1f} h | {f("success", "{:.0%}")} | {f("held_s", "{:.1f} s")} | '
          f'{f("dps", "{:,.0f}/s")} | {f("gpu_c", "{:.0f} °C")} | {time.strftime("%H:%M")} |', '',
-         '## Progress', f'![[{run}__progress.png]]', '', '## Clips',
+         '## Progress', f'![[{run}__progress.png]]', '']
+    if meta:                     # what the net sees (grouped, coloured) and its layers
+        try:
+            import net_overview as NO
+            png_ = os.path.join(MEDIA, f'{run}__net.png')
+            if not os.path.exists(png_) or os.path.getmtime(png_) < os.path.getmtime(NO.__file__):
+                NO.png(meta, png_, run)
+            L += NO.markdown(meta, f'{run}__net.png')
+        except Exception as e:
+            L += [f'(input overview failed: {e})', '']
+    L += ['## Clips',
          '**Held share:** in each eval every clip is taken over at 4 points (its first frame and 3 random ones, the same '
          'every eval) at friction 0.6 and 1.0. Held share = the seconds he stayed up after a take-over divided by the '
          'seconds left in the clip from there, averaged over those 8 runs. 1 = he never fell. It says nothing about '
@@ -320,10 +401,22 @@ def page(run, prog, ev, gifs, started):
         it = gifs['it']
         L += [f'## Eval GIFs (iteration {it})', 'Blue: the net. Grey: the clip. Each from the clip\'s first frame at '
               'friction 1; the GIF stops 0.5 s after a fall. Drawn every `--gif_every` iterations (about a minute to draw).', '']
-        for n in gifs['names']:
-            fn = f'{run}__{n}__it{it:05d}.gif'
-            if os.path.exists(os.path.join(MEDIA, fn)):
-                L += [f'### {n.replace("__unarmed", "")}', f'![[{fn}]]', '']
+        have = lambda n: os.path.exists(os.path.join(MEDIA, f'{run}__{n}__it{it:05d}.gif'))
+        emb = lambda n: f'![[{run}__{n}__it{it:05d}.gif]]' if have(n) else '-'
+        base = [n for n in gifs['names'] if '__turn' not in n]
+        turned = [n for n in base if have(n + '__turnR') or have(n + '__turnL')]
+        if turned:
+            L += ['### Turns', f'Steady radius (the current turn stage). ↻ right, ↺ left. Top view: the commanded path '
+                  '(dashed), his path (blue), ○ where the commands put him now, his facing (orange) vs the commanded '
+                  'facing (black, it turns with the circle) and the free band (shaded).', '',
+                  '| clip | straight | ↻ right turn | ↺ left turn |', '|---|---|---|---|']
+            L += [f'| {clip_label(n)} | {emb(n)} | {emb(n + "__turnR")} | {emb(n + "__turnL")} |' for n in turned]
+            L.append('')
+        rest = [n for n in base if n not in turned and have(n)]
+        if rest:
+            L += ['### Clips (not turned)', '']
+            for n in rest:
+                L += [f'#### {clip_label(n)}', emb(n), '']
     os.makedirs(PAGES, exist_ok=True)
     out = os.path.join(PAGES, f'{run}.md')
     tmpf = f'{out}.{os.getpid()}.tmp'
@@ -359,8 +452,17 @@ def main():
         tmp = os.path.join(rdir, 'gifs_tmp')
         os.makedirs(tmp, exist_ok=True)
         names = [str(n) for n in npz['names']]
-        for k, n in enumerate(names):
-            gif(run, npz, k, os.path.join(tmp, f'{run}__{n}__it{it:05d}.gif'))
+        order = sorted(range(len(names)), key=lambda k: ('__turn' not in names[k], k))
+        # 4 at a time (a 12 s GIF takes minutes to draw); each worker gets only its clip's arrays
+        from concurrent.futures import ProcessPoolExecutor
+        def one(k):
+            per_t = ('sim', 'ref', 'live', 'pdes', 'face', 'cface', 'xyaw')     # (time, clip, ...)
+            per_c = ('names', 'length', 'turn')                                # (clip,)
+            return {kk: (v[:, k:k + 1] if kk in per_t else (v[k:k + 1] if kk in per_c else v)) for kk, v in npz.items()}
+        with ProcessPoolExecutor(max_workers=GIF_PROCS) as pool:
+            jobs = [pool.submit(gif, run, one(k), 0, os.path.join(tmp, f'{run}__{names[k]}__it{it:05d}.gif')) for k in order]
+            for j in jobs:
+                j.result()
         for n in names:
             os.replace(os.path.join(tmp, f'{run}__{n}__it{it:05d}.gif'), os.path.join(MEDIA, f'{run}__{n}__it{it:05d}.gif'))
         json.dump(dict(it=it, names=names), open(os.path.join(rdir, 'gifs.json'), 'w'))
@@ -384,7 +486,11 @@ def main():
     gifs = json.load(open(gj)) if os.path.exists(gj) else None
     meta = os.path.join(rdir, 'meta.json')
     started = os.path.getmtime(meta) if os.path.exists(meta) else None
-    page(run, prog, ev, gifs, started)
+    try:
+        md = json.load(open(meta, encoding='utf8')) if os.path.exists(meta) else None
+    except Exception:
+        md = None
+    page(run, prog, ev, gifs, started, md)
     print(time.strftime('%H:%M:%S'), 'report written', flush=True)
 
 

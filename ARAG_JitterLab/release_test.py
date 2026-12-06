@@ -29,11 +29,19 @@ THRESH = os.path.join(HERE, 'release_thresholds.json')
 # suite -> batches of cases run side by side (3 at a time: Workbench stutters with more)
 SUITES = {     # ONE soldier per batch (pairs run one after the other), except the load batch
     'world': [['w0_trace'], ['w2_flat'], ['w2_r4'], ['w2_r8'], ['w3_slab'], ['w4_wall'], ['w4_table'], ['w4_stairs']],
-    'poses': [['p1_fetal'], ['p1_hands_to_face'], ['p1_protective_curl'], ['p1_brace'], ['p1_standing'], ['p1_attention']],
+    'poses': [['p1_fetal'], ['p1_hands_to_face'], ['p1_protective_curl'], ['p1_brace'], ['p1_standing'], ['p1_attention'],
+              ['p1_face_cover'], ['p1_neck_grab_l'], ['p1_side_grab_l'], ['p1_side_grab_r'], ['p1_kick'], ['p1_leg_pump']],
     'net': [['n3_shove20'], ['n3_shove40'], ['f9_fall_net'], ['f9_fall_nofallnet'],
             ['n1_fwd'], ['n1_back'], ['n1_left'], ['n1_right'],
             ['n4_back10'], ['n4_back20'], ['n4_back40'], ['n4_back60'], ['n4_back80'], ['n4_side40'],
             ['n5_chest_l'], ['n5_chest_r'], ['n6_walk_hits'], ['n7_hands_weak'], ['n7_attention_blip']],
+    # STARTING STATES: the game walks / runs / crouches him, then the net takes over and keeps his motion
+    'starts': [['s1_walk_fwd'], ['s1_walk_back'], ['s1_walk_left'], ['s1_walk_right'], ['s2_run_fwd'],
+               ['s3_crouch_idle'], ['s3_crouch_fwd']],
+    # COMMANDS (command_tests.py in game): the character's velocity / turn / stance / ground friction over time
+    'commands': [['c1_start_stop'], ['c2_speed_ramp'], ['c3_reversal'], ['c4_turn_spot'], ['c5_circle'],
+                 ['c6_crouch'], ['c7_crouch_walk'], ['c8_walk_crouch'], ['c9_ice20'], ['c9_ice10'],
+                 ['c10_up4'], ['c10_down4'], ['c10_up8'], ['c10_down8']],
     'load': [['l1_a', 'l1_b', 'l1_c', 'l1_d', 'l1_e', 'l1_f', 'l1_g', 'l1_h']],
 }
 # (the director's RELEASE TEST mode runs the same list: ARAG_ReleaseRun.BATCHES - keep them in step)
@@ -147,10 +155,75 @@ def net_metrics(df, kv, push_t=1.0):
     return m
 
 
+STAND_LINE = 0.5     # m: pelvis below this above the ground = down (standing)
+CROUCH_DROP = 0.35   # m: the line drops this much while crouched (the crouch lowers the pelvis ~0.49 m)
+STANCE_LAG = 2.5     # s: after a stand-up command the line stays low this long (as command_tests.py)
+
+
+def fall_line(t, st):
+    """the down line over time: lowered while the stance command was crouched within the last STANCE_LAG s"""
+    lo = np.array([st[(t > ti - STANCE_LAG) & (t <= ti)].max() for ti in t]) if len(t) else st
+    return STAND_LINE - CROUCH_DROP * lo
+
+
+def start_metrics(df, kv):
+    """S cases: taken over while walking / running / crouched; the net should keep doing it"""
+    t = df['t'].to_numpy()
+    hgt = df['hgt'].to_numpy()
+    crouched = kv.get('case', '').startswith('s3_')
+    m = {'failed': int(df['failed'].max()) if len(df) else 1}
+    m['fell'] = int(np.any(hgt < (STAND_LINE - CROUCH_DROP if crouched else STAND_LINE)))
+    sp = np.hypot(df['vx'].to_numpy(), df['vz'].to_numpy())
+    v0 = float(sp[t <= 0.3].mean()) if (t <= 0.3).any() else 0.0
+    m['speed_start'] = v0
+    m['speed_end'] = float(sp[t >= t[-1] - 3].mean())
+    if v0 > 0.3:
+        m['speed_keep'] = m['speed_end'] / v0
+        m['speed_keep_lo'] = 0.0
+    if crouched:
+        m['crouch_hgt'] = float(np.median(hgt[t >= t[-1] - 3]))
+        m['crouch_hgt_lo'] = 0.0
+    modes = df['mode'].astype(str).to_numpy()
+    m['net_share'] = float(np.mean(modes == 'net'))
+    return m
+
+
+def command_metrics(df, kv):
+    """C cases: the commands are logged per row (cvx, cvz world m/s, cw rad/s, cst stance, mu friction)"""
+    t = df['t'].to_numpy()
+    hgt = df['hgt'].to_numpy()
+    st = df['cst'].to_numpy() if 'cst' in df else np.zeros(len(t))
+    m = {'failed': int(df['failed'].max()) if len(df) else 1}
+    down = hgt < fall_line(t, st)
+    m['fell'] = int(down.any())
+    up = ~np.maximum.accumulate(down)                  # rows before he first went down
+    m['fell_at'] = float(t[np.argmax(down)]) if down.any() else -1.0
+    v = df[['vx', 'vz']].to_numpy()
+    c = df[['cvx', 'cvz']].to_numpy() if 'cvx' in df else np.zeros_like(v)
+    dv = np.linalg.norm(v - c, axis=1)
+    m['v_err'] = float(dv[up].mean()) if up.any() else 9.9
+    # the commanded path (integrated) vs his: drift at the end, or when he went down
+    dt = np.diff(t, prepend=t[0])
+    cp = df[['px', 'pz']].to_numpy()[0] + np.cumsum(c * dt[:, None], 0)
+    k = int(np.nonzero(up)[0][-1]) if up.any() else 0
+    m['drift'] = float(np.linalg.norm(df[['px', 'pz']].to_numpy()[k] - cp[k]))
+    crouch = (st > 0.5) & up & (t > 0)
+    if crouch.any():
+        # crouched for 1.5 s+ after the command: his pelvis should be down by then
+        settled = crouch & (np.array([st[(t > ti - 1.5) & (t <= ti)].min() for ti in t]) > 0.5)
+        if settled.any():
+            m['crouch_hgt'] = float(np.median(hgt[settled]))
+            m['crouch_hgt_lo'] = 0.0
+    modes = df['mode'].astype(str).to_numpy()
+    m['net_share'] = float(np.mean(modes == 'net'))
+    return m
+
+
 def check(name, m, th):
     """[(metric, value, limit, verdict)] for one case"""
     out = []
     t = dict(th.get('_all', {}))
+    t.update(th.get(name[0] + '*', {}))           # the whole family (s*, c*)
     t.update(th.get(name.split('_')[0], {}))
     t.update(th.get(name, {}))
     for k, lim in t.items():
@@ -198,6 +271,10 @@ def evaluate(run):
                 m = pose_metrics(df, kv)
             elif suite in ('net', 'load'):
                 m = net_metrics(df, kv)
+            elif suite == 'starts':
+                m = start_metrics(df, kv)
+            elif suite == 'commands':
+                m = command_metrics(df, kv)
             else:
                 m = world_metrics(df, kv)
             allm[name] = {k: v for k, v in m.items() if isinstance(v, (int, float))}
@@ -210,6 +287,11 @@ def evaluate(run):
                     fails.append(f'{name}: {k} = {v:.3g} (limit {lim})')
             if suite == 'poses':
                 rows.append((suite, name, 'worst_link', m['worst_link'], '-', 'INFO'))
+            if suite in ('starts', 'commands'):
+                info = ['net_share', 'speed_start', 'speed_end'] + (['fell_at'] if m.get('fell') else [])
+                for k in info:
+                    if k in m:
+                        rows.append((suite, name, k, round(m[k], 3), '-', 'INFO'))
     a_, b_ = allm.get('f9_fall_net'), allm.get('f9_fall_nofallnet')
     if a_ and b_ and b_.get('peak_g', 0) > 0:
         r_ = a_['peak_g'] / b_['peak_g']

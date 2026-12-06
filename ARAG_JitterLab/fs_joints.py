@@ -22,11 +22,11 @@ the model's reference geometry, independent of the bone axes:
 Neutral directions: shoulders / hips = hanging straight down; elbows / knees = straight; spine, neck, head,
 clavicles, wrists, ankles = as in the reference stance (the standing pose).
 
-  python fs_joints.py            build the table from ARAG_Data/ARAG_FsRef.txt, write ARAG_Data/ARAG_FsJoints.txt,
+  python fs_joints.py            build the table from ARAG_Data/ARAG_FsRefSym.txt, write ARAG_Data/ARAG_FsJointsSym.txt,
                                  print it and check the reference stance sits inside every range
   python fs_joints.py --check    print only
 
-Used by fs_ref.Sim and fs_nb.NbSim (load_model attaches it); the game loads ARAG_FsJoints.txt (ARAG_FsRagdoll).
+Used by fs_ref.Sim and fs_nb.NbSim (load_model attaches it); the game loads ARAG_FsJointsSym.txt (ARAG_FsRagdoll).
 """
 import os
 import sys
@@ -34,13 +34,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.normpath(os.path.join(HERE, '..', 'addons', 'ActiveRagdoll', 'ARAG_Data'))
-# REFERENCE MODEL (as the director's menu): the symmetric null-stance model (symmetric_ref.py) by DEFAULT;
-# ARAG_REF=old -> the model the game built from his idle stance (the shipped AMP nets')
-SYM = os.environ.get('ARAG_REF', 'sym').lower() not in ('old', '0')
-REF_OLD = os.path.join(DATA, 'ARAG_FsRef.txt')
-REF_SYM = os.path.join(DATA, 'ARAG_FsRefSym.txt')
-REF = REF_SYM if SYM else REF_OLD
-OUT = os.path.join(DATA, 'ARAG_FsJointsSym.txt' if SYM else 'ARAG_FsJoints.txt')
+# REFERENCE MODEL: the symmetric null-stance model (symmetric_ref.py) - the only one (the old idle-stance model is gone)
+REF = os.path.join(DATA, 'ARAG_FsRefSym.txt')
+OUT = os.path.join(DATA, 'ARAG_FsJointsSym.txt')
 
 # soft stops (shared with the game: ARAG_FsRagdoll.m_fLimSoftK / m_fLimBand; hard = m_fLimKp, damping = m_fLimKd)
 K_SOFT = 100.0           # N m / rad at the limit (the soft spring's stiffness where the band ends)
@@ -65,6 +61,30 @@ ROM = {
     'shin': (0, 140),         # knee: straight .. bent
     'foot': (-50, 20),        # ankle: plantarflexion (toes down) .. dorsiflexion (toes up)
 }
+
+# DESIGNED LIMITS: the director's JOINT DESIGN saves ARAG_Data/ARAG_JointLimits.txt ("rom key v1 .. vn", degrees, the
+# order above); it overrides the table above, so the game and Python keep the same ranges.
+LIMITS = os.path.join(DATA, 'ARAG_JointLimits.txt')
+LIMITS_PROFILE = os.path.normpath(os.path.join(HERE, '..', 'profile', 'ARAG_JointLimits.txt'))
+DESIGNED = {}
+
+
+def load_limits(path=None):
+    """read the designed ranges over ROM (the addon's file, else the profile's)"""
+    for p in ([path] if path else [LIMITS, LIMITS_PROFILE]):
+        if not p or not os.path.exists(p):
+            continue
+        with open(p, encoding='utf8') as f:
+            for line in f:
+                t = line.split()
+                if len(t) >= 3 and t[0] == 'rom' and t[1] in ROM and len(t) - 2 == len(ROM[t[1]]):
+                    ROM[t[1]] = tuple(float(x) for x in t[2:])
+                    DESIGNED[t[1]] = ROM[t[1]]
+        return p
+    return None
+
+
+LIMITS_USED = load_limits()
 
 
 def key_of(name):
@@ -352,7 +372,8 @@ def write(path, links, joints):
             if j.kind == 'ball':
                 f.write(f'ball {i} {l.name} {v3(j.n)} {v3(j.af)} {v3(j.aa)} {v3(j.c)} {v3(j.rng)} {j.tsign:.0f}\n')
             else:
-                f.write(f'hinge {i} {l.name} {j.lo:.6f} {j.hi:.6f}\n')
+                # + the anatomical sign and reference angle (rad): the game's JOINT DESIGN edits hinges in anatomical degrees
+                f.write(f'hinge {i} {l.name} {j.lo:.6f} {j.hi:.6f} {j.sgn:.0f} {np.radians(j.ref[0]):.6f}\n')
 
 
 def report(links, joints):
@@ -391,6 +412,8 @@ def main():
     for nm in ('clavicle', 'upperArm', 'foreArm', 'hand', 'thigh', 'shin', 'foot'):
         jl, jr = by[nm + 'L'][1], by[nm + 'R'][1]
         print(f'{nm:9s} reference L {np.round(jl.ref, 1)}  R {np.round(jr.ref, 1)}')
+    if LIMITS_USED:
+        print(f'\ndesigned limits from {LIMITS_USED}: ' + ', '.join(f'{k} {v}' for k, v in DESIGNED.items()))
     if '--check' not in sys.argv:
         write(OUT, links, joints)
         print(f'\nwrote {OUT}')

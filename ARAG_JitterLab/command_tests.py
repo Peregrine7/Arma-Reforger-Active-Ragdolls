@@ -18,7 +18,7 @@ Tests (each a batch of variants on the GPU solver):
   friction       walking, the ground's friction dropping to 0.05..1.0 for 4 s, then back
 
   python command_tests.py student_walk_unarmed/latest.pt [--only circle,friction] [--no-gifs]
-Outputs: <vault>/Neural Net/Runs/StudentTest_<n>_<Set>_<it>.md (run_names.py), media in <vault>/media/command_tests/
+Outputs: <vault>/Neural Net/Runs/<cohort>_StudentTest_<k>_<Set>_<it>.md (run_names.py), media in <vault>/media/command_tests/
 """
 import os
 os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
@@ -238,7 +238,8 @@ def t_friction(V):
 
 
 def t_crouch(V):
-    """the stance command (1 crouched, 0 standing), eased over 2 s like every command; crouch speeds = the crouch clips'"""
+    """the stance command (1 crouched, 0 standing) SWITCHES, as the game's does (the clips switch it in one frame);
+    velocities ease over 2 s as everywhere; crouch speeds = the crouch clips'"""
     var = [('stand → crouch → stand', None), ('crouch-walk fwd', 'c_fwd'), ('crouch-walk back', 'c_back'),
            ('crouch-walk left', 'c_left'), ('crouch-walk right', 'c_right'), ('walk fwd, crouch, stand up', 'fwd'),
            ('crouch-walk fwd at walking speed', 'fwd')]
@@ -246,12 +247,12 @@ def t_crouch(V):
     t = sc['t']
     for i, (lab, d) in enumerate(var):
         if d is None:                                   # in place: down at 1.5 s, up at 8 s
-            sc['stance'][i] = profile(t, [(0, 0.0), (1.5, 1.0), (8.0, 0.0)])
+            sc['stance'][i] = profile(t, [(0, 0.0), (1.5, 1.0), (8.0, 0.0)], ease=DT)
         elif i == 5:                                    # walking: crouch at 5 s while walking, stand at 10 s, stop at 14 s
             sc['v'][i] = profile(t, [(0, ZERO), (1.0, v3(V[d])), (14.0, ZERO)])
-            sc['stance'][i] = profile(t, [(0, 0.0), (5.0, 1.0), (10.0, 0.0)])
+            sc['stance'][i] = profile(t, [(0, 0.0), (5.0, 1.0), (10.0, 0.0)], ease=DT)
         else:                                           # crouch at 1 s, walk 4-10 s, stop, stand at 13 s
-            sc['stance'][i] = profile(t, [(0, 0.0), (1.0, 1.0), (13.0, 0.0)])
+            sc['stance'][i] = profile(t, [(0, 0.0), (1.0, 1.0), (13.0, 0.0)], ease=DT)
             sc['v'][i] = profile(t, [(0, ZERO), (4.0, v3(V[d])), (10.0, ZERO)])
     return [lab for lab, _ in var], sc
 
@@ -748,7 +749,7 @@ INTRO = {
     'push': f'A 0.2 s shove on the chest at t = {PUSH_T} s (impulse = force × 0.2 s), standing or walking forward.',
     'slope': 'Walking at the clip\'s speed up, down and across a slope, or standing on it. He learnt on flat ground only.',
     'noise': 'Walking forward with smooth random noise (0.5 s correlation) on the velocity and turn commands, 3 seeds per level.',
-    'crouch': 'The stance command (1 crouched, 0 standing), eased over 2 s: crouching and standing in place, crouch-walking each way (crouch at 1 s, walk 4–10 s, stand at 13 s), crouching and standing up while walking forward, and crouch-walking at walking speed (a speed no crouch clip has). The fall line drops with the stance and stays down 2.5 s after he is told to stand. Upper graph: pelvis height vs the height the command asks for (crouch_idle clip).',
+    'crouch': 'The stance command (1 crouched, 0 standing), switched at once as the game does (velocities still ease over 2 s): crouching and standing in place, crouch-walking each way (crouch at 1 s, walk 4–10 s, stand at 13 s), crouching and standing up while walking forward, and crouch-walking at walking speed (a speed no crouch clip has). The fall line drops with the stance and stays down 2.5 s after he is told to stand. Upper graph: pelvis height vs the height the command asks for (crouch_idle clip).',
     'friction': 'Walking forward; the ground\'s friction drops from 1.0 to the level for 3–7 s, then back to 1.0. He learnt at 0.6–1.0.'.replace('3–7 s', f'{LOW_MU[0]:g}–{LOW_MU[1]:g} s'),
 }
 
@@ -764,7 +765,9 @@ def main():
     student = os.path.basename(os.path.dirname(os.path.abspath(a.ckpt)))
     ck = torch.load(a.ckpt, map_location='cpu', weights_only=False)
     import run_names as RN
-    run = RN.test_name(student, ck['it'])          # StudentTest_<n>_<Set>_<it>: page + media names
+    if ck.get('kind') == 'split' and not RN.parse(student):       # a selector in a sub-folder of the split run
+        student = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(a.ckpt)))) + '_' + student
+    run = RN.test_name(student, ck['it'])          # <cohort>_StudentTest_<k>_<Set>_<it>: page + media names
     print(f'page {run}', flush=True)
     links, skin = fs.load_model(fj.REF)
     ref = T.Reference(meta['clips'], links)
@@ -789,7 +792,7 @@ def main():
     page = ['---', 'cssclasses:', '  - full-width', '---', f'Date: {time.strftime("%Y-%m-%d")}', f'Title: {run}',
             'Tags: #active-ragdoll #training #tests', '', f'# Command tests: {run}', '',
             f'Back to [[Training Plan]] · student [[{student}]] · `python command_tests.py {student}/latest.pt` · net at iteration {ck["it"]} '
-            f'(teacher {meta.get("teacher")} at {meta.get("teacher_it")}) · {time.strftime("%Y-%m-%d %H:%M")}', '',
+            f'({RN.teacher_link(meta)}) · {time.strftime("%Y-%m-%d %H:%M")}', '',
             'No clip anywhere: he starts from the idle clip\'s first frame and then gets only the character\'s commands '
             '(velocity in its own frame and turn rate, as the game gives them). The character\'s heading and position are '
             'integrated from the commands. **Drift** = his centre of mass vs that position. Velocity, facing and turn-rate '

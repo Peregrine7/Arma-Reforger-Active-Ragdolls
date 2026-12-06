@@ -1,4 +1,4 @@
-"""JOINT AUDIT: the ragdoll model the game built (ARAG_FsRef.txt / fs_model.txt) in ANATOMICAL terms.
+"""JOINT AUDIT: the ragdoll model (ARAG_FsRefSym.txt / fs_model.txt) in ANATOMICAL terms.
 
 For every joint: which of its link-frame axes is the body's side / up / forward axis, and its current limits as
 anatomical motions, per side, so sign and range mistakes show up:
@@ -17,7 +17,7 @@ import numpy as np
 import fs_ref as fs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT = os.path.join(HERE, '..', 'addons', 'ActiveRagdoll', 'ARAG_Data', 'ARAG_FsRef.txt')
+DEFAULT = os.path.join(HERE, '..', 'addons', 'ActiveRagdoll', 'ARAG_Data', 'ARAG_FsRefSym.txt')
 
 
 def body_frame(links):

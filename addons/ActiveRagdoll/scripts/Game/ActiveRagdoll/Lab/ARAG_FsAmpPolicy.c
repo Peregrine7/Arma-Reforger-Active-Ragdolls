@@ -41,6 +41,8 @@ class ARAG_FsAmpPolicy
 	protected float m_fMass;
 	protected int m_iStep;
 	vector m_vGoalW;		//!< the goal velocity in the WORLD (x, -, z), m/s; zero = stand
+	vector m_vGoalTake;		//!< the goal set at the take-over (a FATE scales it: inherit / zero / fade)
+	bool m_bGoalTake;		//!< m_vGoalTake is set
 	protected bool m_bSlope;	//!< the net takes the terrain slope as 2 inputs (after the goal)
 	protected bool m_bWeapon;	//!< ...and the weapon: one-hot (nothing, pistol, rifle) + weight / 8 kg (after the slope)
 	protected bool m_bStance;	//!< ...and the STANCE goal (0 standing, 1 crouched; after the weapon)

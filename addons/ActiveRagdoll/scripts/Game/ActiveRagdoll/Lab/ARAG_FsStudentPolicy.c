@@ -22,6 +22,11 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 	float m_fCharW;			//!< the character's turn rate (rad/s, + = from forward toward his right... as atan2(x, z) grows)
 	protected float m_fCharYaw;
 	protected bool m_bCharYawSet;
+	protected int m_iExperts;		//!< > 1: a mixture (fsstudent 2): net 0 = the gate, nets 1..K = the experts
+	protected ref array<int> m_aNetStart = {};	//!< per net: its first layer in m_aW / m_aB / m_aIn / m_aOut
+	protected ref array<int> m_aNetLen = {};	//!< per net: its layer count
+	int m_iExpertA;				//!< the leading expert at the last decision (HUD / logs)
+	float m_fExpertW;			//!< ...and its weight in the blend
 	protected bool m_bStanceIn;		//!< the net has the stance input after the turn rate (walk+crouch nets on; m_fStance)
 	protected string m_sRef = "";
 	protected ref array<string> m_aBallNames = {};
@@ -36,6 +41,26 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 	protected vector m_vVcom;
 	protected float m_fWyaw;
 	protected int m_iFace = 0;
+	// CORRECTED VELOCITY COMMAND (nets whose header has vcorr_k): the velocity input = the command + a correction
+	// toward where the commands put him (his centre of mass at the take-over, moved by the command each decision):
+	// k x (that - his centre of mass), horizontal, x d^2 / (d^2 + d0^2), low-passed over tau; the total's horizontal
+	// speed capped at v_top. As fs_teacher.TrackEnv.after / vcmd.
+	protected float m_fCorrK = 0;
+	protected float m_fCorrD0 = 0.1;
+	protected float m_fCorrTau = 0.3;
+	protected float m_fVTop = 0;
+	protected vector m_vPdes;		//!< where the commands put him (world)
+	protected vector m_vCorr;		//!< the correction (world, low-passed)
+	protected vector m_vGoalPrev;	//!< the command over the last decision
+	// EVAL REPLAY (ARAG_FsReplay, game_eval.py): the training's commands fed decision by decision
+	bool m_bFeed;				//!< on: the character's yaw is set each decision (not integrated), the path moves by m_vFeedPdesV
+	vector m_vFeedPdesV;		//!< the commanded path's velocity this decision (world; the training's cmd_world_v)
+	bool m_bFeedStart;			//!< on: the first decision's body velocity / turn rate are the training's (else the game's)
+	vector m_vFeedVcom;
+	float m_fFeedWyaw;
+	bool m_bKeepIo;				//!< keep the last decision's inputs and outputs (m_aLastObs / m_aLastAct)
+	ref array<float> m_aLastObs = {};
+	ref array<float> m_aLastAct = {};
 
 	protected static ref map<string, ref ARAG_FsStudentPolicy> s_mStuCache;
 	protected static BaseWorld s_StuWorld;
@@ -56,6 +81,12 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 	{
 		m_fCharYaw = yaw;
 		m_bCharYawSet = true;
+	}
+
+	//! the character's heading the net works in (rad, atan2(x, z)) - the release tests steer by it
+	float CharYaw()
+	{
+		return m_fCharYaw;
 	}
 
 	override bool Load(string path, ARAG_FsRagdoll fs)
@@ -84,12 +115,19 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 		m_sFaceLink = c.m_sFaceLink;
 		m_vFaceLoc = c.m_vFaceLoc;
 		m_sRef = c.m_sRef;
+		m_fCorrK = c.m_fCorrK;
+		m_fCorrD0 = c.m_fCorrD0;
+		m_fCorrTau = c.m_fCorrTau;
+		m_fVTop = c.m_fVTop;
 		m_aMu = c.m_aMu;
 		m_aSd = c.m_aSd;
 		m_aW = c.m_aW;
 		m_aB = c.m_aB;
 		m_aIn = c.m_aIn;
 		m_aOut = c.m_aOut;
+		m_iExperts = c.m_iExperts;
+		m_aNetStart = c.m_aNetStart;
+		m_aNetLen = c.m_aNetLen;
 		m_aBallNames = c.m_aBallNames;
 		m_aHingeNames = c.m_aHingeNames;
 		return BindStudent(fs);
@@ -111,6 +149,7 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 			return false;
 		}
 		int nLayers = 0;
+		int nGate = 0;
 		for (int i = 1; i + 1 < hd.Count(); i++)
 		{
 			string k = hd[i];
@@ -135,6 +174,18 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 				m_vFaceLoc = Vector(m_vFaceLoc[0], m_vFaceLoc[1], v.ToFloat());
 			else if (k == "ref")
 				m_sRef = v;
+			else if (k == "experts")
+				m_iExperts = v.ToInt();
+			else if (k == "gate_layers")
+				nGate = v.ToInt();
+			else if (k == "vcorr_k")
+				m_fCorrK = v.ToFloat();
+			else if (k == "vcorr_d0")
+				m_fCorrD0 = v.ToFloat();
+			else if (k == "vcorr_tau")
+				m_fCorrTau = v.ToFloat();
+			else if (k == "v_top")
+				m_fVTop = v.ToFloat();
 		}
 		// name lists, the input layout (for people), then the numbers
 		while (true)
@@ -167,36 +218,24 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 		ReadFloats(line, m_aMu);
 		f.ReadLine(line);
 		ReadFloats(line, m_aSd);
-		for (int l = 0; l < nLayers; l++)
+		bool okL = true;
+		if (m_iExperts > 1)
 		{
+			// MIXTURE OF EXPERTS ("fsstudent 2"): "gate" + its layers, then "expert <k>" + its layers
 			f.ReadLine(line);
-			array<string> lh = {};
-			line.Split(" ", lh, true);
-			if (lh.Count() < 3 || lh[0] != "layer")
-			{
-				f.Close();
-				return false;
-			}
-			int nin = lh[1].ToInt();
-			int nout = lh[2].ToInt();
-			ref array<float> W = {};
-			for (int r = 0; r < nout; r++)
+			okL = line.Trim() == "gate" && ReadNet(f, nGate);
+			for (int e = 0; okL && e < m_iExperts; e++)
 			{
 				f.ReadLine(line);
-				ReadFloats(line, W);
+				okL = line.StartsWith("expert") && ReadNet(f, nLayers);
 			}
-			ref array<float> B = {};
-			f.ReadLine(line);
-			ReadFloats(line, B);
-			if (W.Count() != nin * nout || B.Count() != nout)
-			{
-				f.Close();
-				return false;
-			}
-			m_aW.Insert(W);
-			m_aB.Insert(B);
-			m_aIn.Insert(nin);
-			m_aOut.Insert(nout);
+		}
+		else
+			okL = ReadNet(f, nLayers);
+		if (!okL)
+		{
+			f.Close();
+			return false;
 		}
 		while (f.ReadLine(line) >= 0)
 		{
@@ -229,9 +268,9 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 	//! this body: the file's joints must be this model's (names, order); the reference model must be the net's
 	protected bool BindStudent(ARAG_FsRagdoll fs)
 	{
-		if (m_sRef.Contains("Sym") != (ARAG_RagdollSettings.s_iRefModel == 1))
+		if (!m_sRef.Contains("Sym"))
 		{
-			ARAG_Log.V("[ActiveRagdoll][fs] student net trained on " + m_sRef + ": set the director's REFERENCE MODEL to match (SYMMETRIC)", LogLevel.ERROR);
+			ARAG_Log.V("[ActiveRagdoll][fs] student net trained on " + m_sRef + " (the removed OLD reference model): retrain it on ARAG_FsRefSym.txt", LogLevel.ERROR);
 			return false;
 		}
 		m_fMass = 0;
@@ -274,19 +313,53 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 		m_iFace = 0;
 		if (m_sFaceLink.Length() > 0)
 			m_iFace = Math.Max(fs.Find(m_sFaceLink), 0);
-		ARAG_Log.V(string.Format("[ActiveRagdoll][fs] student net loaded: %1 inputs, %2 outputs, %3 layers, decides every %4 steps", m_iObs, m_iAct, m_aW.Count(), m_iSub), LogLevel.WARNING);
+		ARAG_Log.V(string.Format("[ActiveRagdoll][fs] student net loaded: %1 inputs, %2 outputs, %3 layers, %4 experts (top 2 blended), decides every %5 steps", m_iObs, m_iAct, m_aW.Count(), Math.Max(m_iExperts, 1), m_iSub), LogLevel.WARNING);
 		return true;
 	}
 
-	//! normalised (clipped +-5), ELU hidden layers, linear output
-	protected array<float> Forward(array<float> o)
+	//! one net's layers ("layer <in> <out>", <out> weight rows, the bias row) appended to m_aW..; its start / count
+	protected bool ReadNet(FileHandle f, int n)
 	{
-		array<float> x = {};
-		for (int i = 0; i < m_iObs; i++)
-			x.Insert(Math.Clamp((o[i] - m_aMu[i]) / m_aSd[i], -5, 5));
-		int nl = m_aW.Count();
-		for (int l = 0; l < nl; l++)
+		m_aNetStart.Insert(m_aW.Count());
+		m_aNetLen.Insert(n);
+		string line;
+		for (int l = 0; l < n; l++)
 		{
+			f.ReadLine(line);
+			array<string> lh = {};
+			line.Split(" ", lh, true);
+			if (lh.Count() < 3 || lh[0] != "layer")
+				return false;
+			int nin = lh[1].ToInt();
+			int nout = lh[2].ToInt();
+			ref array<float> W = {};
+			for (int r = 0; r < nout; r++)
+			{
+				f.ReadLine(line);
+				ReadFloats(line, W);
+			}
+			ref array<float> B = {};
+			f.ReadLine(line);
+			ReadFloats(line, B);
+			if (W.Count() != nin * nout || B.Count() != nout)
+				return false;
+			m_aW.Insert(W);
+			m_aB.Insert(B);
+			m_aIn.Insert(nin);
+			m_aOut.Insert(nout);
+		}
+		return n > 0;
+	}
+
+	//! net k (its layers from m_aNetStart[k]) on the normalised input: ELU hidden layers, linear output
+	protected array<float> RunNet(int k, array<float> xin)
+	{
+		array<float> x = xin;
+		int l0 = m_aNetStart[k];
+		int nl = m_aNetLen[k];
+		for (int j = 0; j < nl; j++)
+		{
+			int l = l0 + j;
 			array<float> W = m_aW[l];
 			array<float> B = m_aB[l];
 			int nin = m_aIn[l];
@@ -298,13 +371,48 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 				int base = r * nin;
 				for (int c = 0; c < nin; c++)
 					s += W[base + c] * x[c];
-				if (l < nl - 1 && s < 0)
+				if (j < nl - 1 && s < 0)
 					s = Math.Pow(2.718281828, Math.Max(s, -30)) - 1;	// ELU
 				y.Insert(s);
 			}
 			x = y;
 		}
 		return x;
+	}
+
+	//! normalised (clipped +-5) inputs -> the net; a MIXTURE: the gate's softmax, its top 2 experts only, their
+	//! outputs blended by the 2 weights renormalised (fs_student.MoE) - the hand-over between experts is this blend
+	protected array<float> Forward(array<float> o)
+	{
+		array<float> x = {};
+		for (int i = 0; i < m_iObs; i++)
+			x.Insert(Math.Clamp((o[i] - m_aMu[i]) / m_aSd[i], -5, 5));
+		if (m_iExperts <= 1)
+			return RunNet(0, x);
+		array<float> g = RunNet(0, x);
+		int a = 0;
+		for (int k = 1; k < g.Count(); k++)
+		{
+			if (g[k] > g[a])
+				a = k;
+		}
+		int b = -1;
+		for (int k2 = 0; k2 < g.Count(); k2++)
+		{
+			if (k2 != a && (b < 0 || g[k2] > g[b]))
+				b = k2;
+		}
+		// softmax over all, renormalised over the top 2 = softmax over those 2
+		float wb = 1.0 / (1.0 + Math.Pow(2.718281828, Math.Max(g[a] - g[b], -30)));
+		float wa = 1 - wb;
+		m_iExpertA = a;
+		m_fExpertW = wa;
+		array<float> ya = RunNet(1 + a, x);
+		array<float> yb = RunNet(1 + b, x);
+		array<float> y = {};
+		for (int c = 0; c < ya.Count(); c++)
+			y.Insert(wa * ya[c] + wb * yb[c]);
+		return y;
 	}
 
 	protected float FacingYaw(ARAG_FsRagdoll fs)
@@ -345,6 +453,9 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 			return;
 		}
 		float dt = fs.m_fH * m_iSub;
+		// the link frames from his CURRENT state, as the training reads them: a Step leaves them a step old, and
+		// before the first Step there are none (game_eval.py: 75 % -> 93 % on the student's own eval without this)
+		fs.Kinematics();
 		ARAG_FsLink root = fs.m_aL[0];
 		vector R0[3];
 		ARAG_FsRagdoll.Copy3(root.m_R, R0);
@@ -361,6 +472,11 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 				m_fCharYaw = yaw;
 			m_vVcom = ARAG_FsRagdoll.MV(R0, root.m_vQdL);
 			m_fWyaw = 0;
+			if (m_bFeedStart)
+			{
+				m_vVcom = m_vFeedVcom;
+				m_fWyaw = m_fFeedWyaw;
+			}
 			m_aPrev.Clear();
 			foreach (int pb : m_aBalls)
 			{
@@ -373,12 +489,39 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 				m_aPrev.Insert(fs.m_aL[ph].m_fAng);
 			for (int g0 = 0; g0 < 6; g0++)
 				m_aPrev.Insert(0);
+			m_vPdes = cm;
+			m_vCorr = vector.Zero;
 		}
 		else
 		{
 			m_vVcom = (cm - m_vCmPrev) / dt;
 			m_fWyaw = Wrap(yaw - m_fYawPrev) / dt;
-			m_fCharYaw = Wrap(m_fCharYaw + m_fCharW * dt);
+			if (!m_bFeed)
+				m_fCharYaw = Wrap(m_fCharYaw + m_fCharW * dt);
+			if (m_fCorrK > 0)
+			{
+				m_vPdes = m_vPdes + m_vGoalPrev * dt;
+				vector e = m_vPdes - cm;
+				e[1] = 0;
+				float d2 = e.LengthSq();
+				vector raw = e * (m_fCorrK * d2 / (d2 + m_fCorrD0 * m_fCorrD0));
+				float al = dt / (m_fCorrTau + dt);
+				m_vCorr = m_vCorr + (raw - m_vCorr) * al;
+			}
+		}
+		m_vGoalPrev = m_vGoalW;
+		if (m_bFeed)
+			m_vGoalPrev = m_vFeedPdesV;
+		vector vcmd = m_vGoalW;
+		if (m_fCorrK > 0)
+		{
+			vcmd = m_vGoalW + m_vCorr;
+			float hs = Math.Sqrt(vcmd[0] * vcmd[0] + vcmd[2] * vcmd[2]);
+			if (m_fVTop > 0 && hs > m_fVTop)
+			{
+				float sc = m_fVTop / hs;
+				vcmd = Vector(vcmd[0] * sc, vcmd[1], vcmd[2] * sc);
+			}
 		}
 		m_vCmPrev = cm;
 		m_fYawPrev = yaw;
@@ -407,7 +550,7 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 			vector qh = fs.m_aL[hv].m_vQd;
 			o.Insert(qh[0] * 0.1);
 		}
-		Push3(o, ARAG_FsRagdoll.MV(G, m_vGoalW));
+		Push3(o, ARAG_FsRagdoll.MV(G, vcmd));
 		o.Insert(m_fCharW);
 		if (m_bStanceIn)
 			o.Insert(m_fStance);
@@ -425,6 +568,11 @@ class ARAG_FsStudentPolicy : ARAG_FsAmpPolicy
 		for (int s = ndof; s < m_iAct; s++)
 			x[s] = Math.Clamp(x[s], -1, 1);
 		m_aPrev = x;
+		if (m_bKeepIo)
+		{
+			m_aLastObs.Copy(o);
+			m_aLastAct.Copy(x);
+		}
 		ApplyAbsolute(fs, x);
 		if (m_Overlay && m_fOverlayW > 0.001)
 			m_Overlay.Blend(fs, m_fOverlayW, dt);

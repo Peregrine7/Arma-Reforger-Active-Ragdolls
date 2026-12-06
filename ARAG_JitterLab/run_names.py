@@ -1,22 +1,77 @@
-"""RUN NAMES: <Kind>_<number>_<Set>_<Weapon>[_<tag>][_<last iteration>]
+"""RUN NAMES: <cohort>_<Kind>[_<k>]_<Set>_<Weapon>[_<tag>][_<last iteration>]
 
-  Teacher_8_WalkCrouchRamp_Unarmed_6746     fs_teacher run folder (+ its vault page Neural Net/Runs/<name>.md)
-  Student_2_WalkCrouchRamp_Unarmed          fs_student run folder, still training (no iteration yet)
-  StudentTest_1_Walk_Unarmed_552            command_tests page of Student_1 at iteration 552
+The COHORT is the teacher a line of work starts from: a teacher run is its own cohort (09_Teacher_...), and every
+net made from it - distilled, RL-trained, tested - carries that teacher's number.
 
-The number counts up by one per kind (folders in ARAG_JitterLab and pages in the vault's Runs folder both count).
+  09_Teacher_Walk_Unarmed_Curriculum             fs_teacher run folder (+ its vault page Neural Net/Runs/<name>.md)
+  09_Distillation_1_Walk_Unarmed_128x128         fs_student / fs_split run: the 1st distillation of teacher 09
+  09_StudentRL_1_Walk_Unarmed_128x128            fs_student_rl run: the 1st RL fine-tune in cohort 09
+  08_StudentTest_2_WalkCrouchRamp_Unarmed_821    command_tests page of a cohort-08 student at iteration 821
+
+k counts up by one per cohort and kind (folders in ARAG_JitterLab and pages in the vault's Runs folder both count).
 A run gets its last iteration appended when it ends (STOP or done): finish() renames the folder, its vault page and
 media and every mention in the vault. A resumed run continues in its folder and is renamed again when it ends.
+Older names (Teacher_9_..., Student_6_...) map to the new ones through renames.json (checkpoints still hold them).
 """
+import json
 import os
 import re
+from collections import namedtuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VAULT = os.path.join(os.path.expanduser('~'), 'Documents', 'Obsidian Vault', 'Claude', 'Active Ragdoll 2026-11')
 PAGES = os.path.join(VAULT, 'Neural Net', 'Runs')
-MEDIA = [os.path.join(VAULT, 'media', 'runs'), os.path.join(VAULT, 'media', 'command_tests')]
-KINDS = ('StudentTest', 'Teacher', 'Student')          # longest first: StudentTest_ also starts with Student
-RX = re.compile(r'^(StudentTest|Teacher|Student)_(\d+)_(.+?)(?:_(\d+))?$')
+PAGE_DIRS = [PAGES, os.path.join(PAGES, 'Old')]
+MEDIA = [os.path.join(VAULT, 'media', 'runs'), os.path.join(VAULT, 'media', 'command_tests'), os.path.join(VAULT, 'media', 'game_eval')]
+KINDS = ('Teacher', 'Distillation', 'StudentRL', 'StudentTest')
+RX = re.compile(r'^(\d{2})_(Teacher|Distillation|StudentRL|StudentTest)(?:_(\d+))?_([A-Z].*?)(?:_(\d+))?$')
+Run = namedtuple('Run', 'kind cohort k label it')
+RENAMES_P = os.path.join(HERE, 'renames.json')
+
+
+def renames():
+    """old run name -> new (the cohort rename of 6 Dec)"""
+    try:
+        return json.load(open(RENAMES_P, encoding='utf8'))
+    except Exception:
+        return {}
+
+
+def current(name):
+    """a run name as it is now (old names through renames.json)"""
+    return renames().get(name, name) if name else name
+
+
+# teacher snapshots (snapshots/*.pt) -> the teacher run they came from
+SNAP_TEACHER = {'walk_unarmed_sym_1350.pt': '05_Teacher_Walk_Unarmed_1350',
+                'walk_unarmed_sym_1222.pt': '05_Teacher_Walk_Unarmed_1350',
+                'walk_crouch_ramp_unarmed_6746.pt': '08_Teacher_WalkCrouchRamp_Unarmed_6746'}
+
+
+def teacher_run_of(path):
+    """the teacher run folder a checkpoint path belongs to (a teacher run name in the path, or a known snapshot)"""
+    parts = os.path.normpath(str(path)).replace('\\', '/').split('/')
+    for q in parts:
+        q = current(q)
+        p = parse(q)
+        if p and p.kind == 'Teacher':
+            return q
+    return SNAP_TEACHER.get(parts[-1])
+
+
+def cohort_of(teacher_path_or_run):
+    """the cohort number of a teacher checkpoint path or run name (None if unknown)"""
+    r = teacher_run_of(teacher_path_or_run)
+    p = parse(r) if r else None
+    return p.cohort if p else None
+
+
+def teacher_link(meta):
+    """'teacher [[run page]] (iteration N)' for a student's meta / state dict"""
+    run = current(meta.get('teacher_run')) or teacher_run_of(meta.get('teacher', ''))
+    it = meta.get('teacher_it')
+    name = f'[[{run}]]' if run else str(meta.get('teacher'))
+    return f'teacher {name}' + (f' (iteration {it}, `{meta.get("teacher")}`)' if it is not None else '')
 
 
 def label(set_name):
@@ -26,56 +81,71 @@ def label(set_name):
 
 
 def parse(name):
-    """-> (kind, number, label incl. any tag, last iteration or None) or None"""
-    m = RX.match(os.path.basename(name.rstrip('/\\')))
-    return (m.group(1), int(m.group(2)), m.group(3), int(m.group(4)) if m.group(4) else None) if m else None
-
-
-LEGACY = {'student_walk_crouch_ramp_unarmed': 'Student_2_WalkCrouchRamp_Unarmed'}    # was training during the rename
+    """-> Run(kind, cohort, k or None, label incl. any tag, last iteration or None) or None"""
+    m = RX.match(os.path.basename(str(name).rstrip('/\\')))
+    if not m:
+        return None
+    return Run(m.group(2), int(m.group(1)), int(m.group(3)) if m.group(3) else None, m.group(4),
+               int(m.group(5)) if m.group(5) else None)
 
 
 def _all():
     names = [d for d in os.listdir(HERE) if os.path.isdir(os.path.join(HERE, d))]
-    names = [LEGACY.get(d, d) for d in names]
-    if os.path.isdir(PAGES):
-        names += [f[:-3] for f in os.listdir(PAGES) if f.endswith('.md')]
+    for pd in PAGE_DIRS:
+        if os.path.isdir(pd):
+            names += [f[:-3] for f in os.listdir(pd) if f.endswith('.md')]
     return [p for p in map(parse, names) if p]
 
 
-def next_name(kind, set_name):
-    n = max([p[1] for p in _all() if p[0] == kind] + [0]) + 1
-    return f'{kind}_{n}_{label(set_name)}'
+def make(kind, cohort, k, lab, it=None):
+    return f'{cohort:02d}_{kind}' + (f'_{k}' if k is not None else '') + f'_{lab}' + (f'_{it}' if it is not None else '')
 
 
-def latest(kind, set_name):
-    """the highest-numbered run folder of this kind for this set (any tag / iteration), or None"""
+def next_name(kind, set_name, cohort=None, tag=''):
+    """a new run name. Teacher: the next cohort. Others: the next k in the given cohort."""
+    lab = label(set_name) + (f'_{tag}' if tag else '')
+    runs = _all()
+    if kind == 'Teacher':
+        return make(kind, max([p.cohort for p in runs if p.kind == 'Teacher'] + [0]) + 1, None, lab)
+    assert cohort is not None, f'{kind} needs its cohort (the teacher it starts from)'
+    k = max([p.k or 0 for p in runs if p.kind == kind and p.cohort == cohort] + [0]) + 1
+    return make(kind, cohort, k, lab)
+
+
+def latest(kind, set_name, cohort=None):
+    """the newest run folder of this kind for this set (any tag / iteration), or None"""
     lab = label(set_name)
     best = None
     for d in os.listdir(HERE):
         p = parse(d)
-        if p and p[0] == kind and os.path.isdir(os.path.join(HERE, d)) and (p[2] == lab or p[2].startswith(lab + '_')):
-            if best is None or p[1] > best[0]:
-                best = (p[1], d)
+        if p and p.kind == kind and os.path.isdir(os.path.join(HERE, d)) and (p.label == lab or p.label.startswith(lab + '_')) \
+                and (cohort is None or p.cohort == cohort):
+            key = (p.cohort, p.k or 0)
+            if best is None or key > best[0]:
+                best = (key, d)
     return best[1] if best else None
 
 
 def resolve(run):
-    """a run folder by its name, or by 'Teacher_8' / 'Student_2' alone (whatever its iteration now is)"""
+    """a run folder by its name (old names too), or short: '09_Teacher', '09_StudentRL_1', '09_Distillation_1'"""
+    run = current(run)
     if os.path.isdir(os.path.join(HERE, run)) or os.path.isabs(run):
         return run
-    m = re.match(r'^(StudentTest|Teacher|Student)_(\d+)$', run)
+    m = re.match(r'^(\d{2})_(Teacher|Distillation|StudentRL|StudentTest)(?:_(\d+))?$', run)
     if m:
         for d in os.listdir(HERE):
             p = parse(d)
-            if p and p[0] == m.group(1) and p[1] == int(m.group(2)) and os.path.isdir(os.path.join(HERE, d)):
+            if p and p.kind == m.group(2) and p.cohort == int(m.group(1)) and (m.group(3) is None or p.k == int(m.group(3))) \
+                    and os.path.isdir(os.path.join(HERE, d)):
                 return d
     return run
 
 
 def with_iter(name, it):
     p = parse(name)
-    base = name if p is None or p[3] is None else name[:name.rfind('_')]
-    return f'{base}_{it}'
+    if p is None:
+        return f'{name}_{it}'
+    return make(p.kind, p.cohort, p.k, p.label, it)
 
 
 def _rx(old):
@@ -90,10 +160,11 @@ def rename_everywhere(old, new, text_dirs=()):
     src, dst = os.path.join(HERE, old), os.path.join(HERE, new)
     if os.path.isdir(src):
         os.rename(src, dst)
-    for f in ('', 'Command tests - '):
-        pg = os.path.join(PAGES, f'{f}{old}.md')
-        if os.path.exists(pg):
-            os.replace(pg, os.path.join(PAGES, f'{new}.md'))
+    for pd in PAGE_DIRS:
+        for f in ('', 'Command tests - ', 'Game eval - '):
+            pg = os.path.join(pd, f'{f}{old}.md')
+            if os.path.exists(pg):
+                os.replace(pg, os.path.join(pd, f'{f}{new}.md'))
     for md in MEDIA:
         if os.path.isdir(md):
             for f in os.listdir(md):
@@ -115,6 +186,13 @@ def rename_everywhere(old, new, text_dirs=()):
         if t != s:
             with open(path, 'w', encoding='utf8', newline='') as f:
                 f.write(t)
+    # remember it: checkpoints keep the old name
+    r = renames()
+    for k_, v in list(r.items()):
+        if v == old:
+            r[k_] = new
+    r[old] = new
+    json.dump(r, open(RENAMES_P, 'w', encoding='utf8'), indent=1)
 
 
 def finish(run, it, procs=()):
@@ -129,9 +207,9 @@ def finish(run, it, procs=()):
     if os.path.exists(stop):
         os.remove(stop)             # handled: a resume must not stop at once
     old = os.path.basename(run.rstrip('/\\'))
-    if parse(LEGACY.get(old, old)) is None:
+    if parse(old) is None:
         return run
-    new = with_iter(LEGACY.get(old, old), it)
+    new = with_iter(old, it)
     try:
         rename_everywhere(old, new)
         print(f'run renamed: {new}', flush=True)
@@ -142,14 +220,15 @@ def finish(run, it, procs=()):
 
 
 def test_name(student, it):
-    """StudentTest_<n>_<the student's label>_<it>; the same student + iteration reuses its number"""
-    p = parse(student)
-    lab = p[2] if p else student
+    """<cohort>_StudentTest_<k>_<the student's label>_<it>; the same student + iteration reuses its name"""
+    p = parse(current(student))
+    lab = p.label if p else student
+    cohort = p.cohort if p else 0
     for q in _all():
-        if q[0] == 'StudentTest' and q[2] == lab and q[3] == it and os.path.exists(os.path.join(PAGES, f'StudentTest_{q[1]}_{lab}_{it}.md')):
-            return f'StudentTest_{q[1]}_{lab}_{it}'
-    n = max([q[1] for q in _all() if q[0] == 'StudentTest'] + [0]) + 1
-    return f'StudentTest_{n}_{lab}_{it}'
+        if q.kind == 'StudentTest' and q.cohort == cohort and q.label == lab and q.it == it:
+            return make('StudentTest', cohort, q.k, lab, it)
+    k = max([q.k or 0 for q in _all() if q.kind == 'StudentTest' and q.cohort == cohort] + [0]) + 1
+    return make('StudentTest', cohort, k, lab, it)
 
 
 if __name__ == '__main__':

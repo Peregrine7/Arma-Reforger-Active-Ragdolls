@@ -22,6 +22,12 @@ class ARAG_FatePlay
 	float m_fBlendW = 0.5;
 	float m_fBlendDur = 3;
 	float m_fDur = 8;
+	// HOW HE STARTS: the game's own movement into the take-over, and a push added at it
+	string m_sGait = "idle";		//!< idle | walk | run | sprint (the game's movement speed 0 / 1 / 2 / 3)
+	string m_sDir = "fwd";			//!< his local direction of travel (ARAG_NetTest.MoveDir)
+	string m_sStance = "stand";		//!< stand | crouch
+	float m_fPushV;					//!< m/s added to his whole body the moment our solver has him
+	string m_sPushDir = "back";		//!< ...in this local direction
 	vector m_vPos;
 	IEntity m_Soldier;
 	ARAG_RagdollEntity m_Rag;
@@ -44,7 +50,75 @@ class ARAG_FatePlay
 		p.m_fBlendDur = m_fBlendDur;
 		p.m_fDur = m_fDur;
 		p.m_vPos = m_vPos;
+		p.m_sGait = m_sGait;
+		p.m_sDir = m_sDir;
+		p.m_sStance = m_sStance;
+		p.m_fPushV = m_fPushV;
+		p.m_sPushDir = m_sPushDir;
 		return p;
+	}
+
+	static const float WALK_UP = 2.0;	//!< s of the game's movement before the take-over (as the NET TEST)
+
+	bool Moving()
+	{
+		return m_sGait != "idle";
+	}
+
+	float GaitSpeed()
+	{
+		if (m_sGait == "walk")
+			return 1;
+		if (m_sGait == "run")
+			return 2;
+		if (m_sGait == "sprint")
+			return 3;
+		return 0;
+	}
+
+	string StartText()
+	{
+		string s = m_sStance;
+		if (Moving())
+			s += string.Format(", %1 %2", m_sGait, m_sDir);
+		else
+			s += ", idle";
+		if (m_fPushV > 0.001)
+			s += string.Format(", pushed %1 m/s %2", Math.Round(m_fPushV * 10) * 0.1, m_sPushDir);
+		return s;
+	}
+
+	//! every frame before the take-over: his stance, and the game's own movement
+	protected void DriveStart()
+	{
+		SCR_ChimeraCharacter ch = SCR_ChimeraCharacter.Cast(m_Soldier);
+		if (!ch || !ch.GetCharacterController())
+			return;
+		if (m_sStance == "crouch")
+		{
+			// the crouch the clips were recorded in (ForceStance alone keeps him standing)
+			ch.GetCharacterController().ForceStance(ECharacterStance.CROUCH);
+			ch.GetCharacterController().SetDynamicStance(0.4);
+		}
+		if (Moving())
+			ARAG_NetTest.DriveWalk(m_Soldier, string.Format("%1:%2", m_sDir, GaitSpeed()));
+	}
+
+	//! the push: added to the root's velocity (every link moves with it), in his facing frame
+	protected void ApplyPush()
+	{
+		if (m_fPushV <= 0.001 || !m_Rag || !m_Rag.m_Fs)
+			return;
+		vector fwd = ARAG_TestCourse.s_vFwd;
+		fwd[1] = 0;
+		fwd.Normalize();
+		vector right = Vector(fwd[2], 0, -fwd[0]);
+		vector d = ARAG_NetTest.MoveDir(m_sPushDir);
+		vector vw = (right * d[0] + fwd * d[2]) * m_fPushV;
+		ARAG_FsLink root = m_Rag.m_Fs.m_aL[0];
+		vector R[3];
+		ARAG_FsRagdoll.QRot(root.m_Q, R);
+		root.m_vQdL = root.m_vQdL + ARAG_FsRagdoll.MtV(R, vw);
 	}
 
 	string What()
@@ -58,7 +132,7 @@ class ARAG_FatePlay
 		string f = "fate drawn by the rules";
 		if (m_sFate.Length() > 0)
 			f = "fate " + m_sFate;
-		return string.Format("%1, %2, %3, trained %4  ->  %5", m_sState, m_sCause, m_sZone, m_sTrained, f);
+		return string.Format("%1, %2, %3, trained %4  ->  %5  |  start: %6", m_sState, m_sCause, m_sZone, m_sTrained, f, StartText());
 	}
 
 	vector Live()
@@ -75,7 +149,11 @@ class ARAG_FatePlay
 		if (m_iState == 0)
 			return "spawning";
 		if (m_iState == 1)
+		{
+			if (Moving())
+				return string.Format("%1 %2 (the game) - taking over in a moment", m_sGait, m_sDir);
 			return "standing (the game) - taking over in a moment";
+		}
 		if (!m_Rag)
 			return "-";
 		return string.Format("%1 s  |  %2", Math.Round(m_fT * 10) * 0.1, m_Rag.StateLine());
@@ -150,13 +228,19 @@ class ARAG_FatePlay
 		}
 		if (m_iState == 1)
 		{
-			if (m_fT < 1.0)
+			// 0.5 s still, then the game's movement for WALK_UP s (idle: 1 s, as before)
+			if (m_fT > 0.5 || m_sStance == "crouch")
+				DriveStart();
+			float wait = 1.0;
+			if (Moving())
+				wait = 0.5 + WALK_UP;
+			if (m_fT < wait)
 				return;
 			bool fate = m_sPose.Length() == 0;
 			bool dead = fate && m_sState == "killed";
 			if (fate)
 				Hit();
-			m_Rag = ARAG_RagdollEntity.ReplaceCharacter(m_Soldier, false, dead);
+			m_Rag = ARAG_RagdollEntity.ReplaceCharacter(m_Soldier, false, dead, Moving());
 			if (!m_Rag)
 			{
 				Finish("take-over failed");
@@ -165,7 +249,8 @@ class ARAG_FatePlay
 			m_Rag.m_bFsAuto = true;
 			m_Rag.m_sTag = "design";
 			m_Rag.m_sFsPolicy = ARAG_RagdollSettings.s_sFsPolicy;
-			m_Rag.m_bFsGoalFromMotion = false;
+			// the net's goal = his own motion at the take-over (as in the game); the FATE decides what becomes of it
+			m_Rag.m_bFsGoalFromMotion = true;
 			m_Rag.m_vFsGoal = vector.Zero;
 			if (fate)
 			{
@@ -191,10 +276,13 @@ class ARAG_FatePlay
 		{
 			if (!m_Rag.m_Fs)
 			{
+				if (Moving() && m_Soldier)
+					DriveStart();	// keeps moving through the few sampled frames
 				if (m_fT > 5)
 					Finish("our solver never started");
 				return;
 			}
+			ApplyPush();
 			m_iState = 3;
 			m_fT = 0;
 			return;
@@ -230,6 +318,10 @@ class ARAG_FateDesign
 	static const ref array<string> B_TRAINED = {"yes", "no"};
 	static const ref array<string> PART_MODES = {"default", "free", "relaxed", "stiff", "active"};
 	static const ref array<string> YES_NO = {"yes", "no"};
+	static const ref array<string> GAITS = {"idle", "walk", "run", "sprint"};
+	static const ref array<string> DIRS = {"fwd", "fwd-right", "right", "back-right", "back", "back-left", "left", "fwd-left"};
+	static const ref array<string> STANCES = {"stand", "crouch"};
+	static const ref array<string> GOAL_TEXT = {"inherit (his own velocity)", "zero (stand still)", "fade (his own, eased to 0)"};
 	static const string ADDON_DATA = "$ActiveRagdoll:ARAG_Data/";
 	// look
 	static const int W = 760;			//!< content width, px
@@ -267,6 +359,12 @@ class ARAG_FateDesign
 	protected string m_sTrained = "yes";
 	protected float m_fPlayW = 0.5;
 	protected float m_fPlayDur = 8;
+	// how the played soldier starts (Play uses them)
+	protected string m_sGait = "idle";
+	protected string m_sDir = "fwd";
+	protected string m_sStance = "stand";
+	protected float m_fPushV = 0;
+	protected string m_sPushDir = "back";
 	// pages
 	protected string m_sPart = "upperArmL";
 	protected int m_iPhase;
@@ -781,7 +879,17 @@ class ARAG_FateDesign
 		m_Play.m_sFate = fate;
 		m_Play.m_fDur = m_fPlayDur;
 		m_Play.m_vPos = Spot();
+		StartTo(m_Play);
 		m_iSel = 0;
+	}
+
+	protected void StartTo(ARAG_FatePlay p)
+	{
+		p.m_sGait = m_sGait;
+		p.m_sDir = m_sDir;
+		p.m_sStance = m_sStance;
+		p.m_fPushV = m_fPushV;
+		p.m_sPushDir = m_sPushDir;
 	}
 
 	protected void PlayPose(string pose, bool overNet)
@@ -793,6 +901,7 @@ class ARAG_FateDesign
 		m_Play.m_fBlendDur = Math.Max(m_fPlayDur - 2, 1);
 		m_Play.m_fDur = m_fPlayDur;
 		m_Play.m_vPos = Spot();
+		StartTo(m_Play);
 		m_iSel = 0;
 	}
 
@@ -840,6 +949,23 @@ class ARAG_FateDesign
 		m_sZone = Pick("hit zone", B_ZONES, m_sZone);
 		m_sTrained = Pick("trained (a known state, a net free)", B_TRAINED, m_sTrained);
 		m_fPlayDur = Num("play length", m_fPlayDur, 3, 30, 1, " s");
+		StartInputs();
+		m_bDirty = dirty;
+	}
+
+	//! how the played soldier starts: the game's movement into the take-over, his stance, a push at it
+	protected void StartInputs()
+	{
+		bool dirty = m_bDirty;		// not part of the design
+		m_sGait = Pick("start: moving", GAITS, m_sGait);
+		if (m_sGait != "idle")
+			m_sDir = Pick("start: direction (his facing)", DIRS, m_sDir);
+		m_sStance = Pick("start: stance", STANCES, m_sStance);
+		m_fPushV = Num("start: push at the take-over", m_fPushV, 0, 8, 0.5, " m/s");
+		if (m_fPushV > 0.001)
+			m_sPushDir = Pick("     push direction (his facing)", DIRS, m_sPushDir);
+		if (m_sGait != "idle")
+			Note(string.Format("the game's %1 (%2 s of it) into the take-over; the net's goal = his motion then", m_sGait, ARAG_FatePlay.WALK_UP));
 		m_bDirty = dirty;
 	}
 
@@ -1035,6 +1161,16 @@ class ARAG_FateDesign
 	{
 		Section("FATE");
 		NameRow("fate", d.m_sName);
+		Section("NET VELOCITY TARGET - what the net is asked to do with his motion at the take-over");
+		int gi = Math.Max(ARAG_FateTable.GOALS.Find(d.m_sGoal), 0);
+		string gt = Pick("velocity target", GOAL_TEXT, GOAL_TEXT[gi]);
+		d.m_sGoal = ARAG_FateTable.GOALS[GOAL_TEXT.Find(gt)];
+		if (d.m_sGoal == "fade")
+		{
+			d.m_fGoalHold = Num("     held first", d.m_fGoalHold, 0, 10, 0.1, " s");
+			d.m_fGoalFade = Num("     then eased to 0 over", d.m_fGoalFade, 0.05, 10, 0.1, " s");
+		}
+		Note(d.GoalText() + " (net phases only; pose and limp phases ignore it)");
 		Section("TIMELINE - the selected phase is highlighted");
 		int n = d.m_aPhases.Count();
 		m_iPhase = Math.ClampInt(m_iPhase, 0, Math.Max(n - 1, 0));
@@ -1125,7 +1261,8 @@ class ARAG_FateDesign
 			m_iPhase++;
 			m_bDirty = true;
 		}
-		Section("");
+		Section("PLAY - how he starts");
+		StartInputs();
 		if (Item("Play this fate (the BROWSE inputs)", 300))
 		{
 			Play(d.m_sName);

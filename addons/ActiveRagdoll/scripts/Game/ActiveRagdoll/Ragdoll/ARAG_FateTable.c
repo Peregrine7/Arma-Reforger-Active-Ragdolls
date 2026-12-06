@@ -7,7 +7,9 @@
 //!           blended weakly over it
 //!   RULES - inputs (state, cause, zone, trained) -> fates with weights. The FIRST rule that matches wins.
 //! File, one line each:
-//!   fate|name=..
+//!   fate|name=..|goal=inherit|goal_hold=0|goal_fade=1.5
+//!     goal: the NET's velocity target - inherit (what he was doing at the take-over), zero (stand), fade (held
+//!     goal_hold s, then eased to 0 over goal_fade s)
 //!   phase|fate=..|driver=net|motion=random|dur=1.5|dur_max=1.5|str=1|blend=|blend_w=0.3
 //!   rule|state=..|cause=..|zone=..|trained=..|fates=name:w,name:w
 //! (old files: fate|name=..|driver=..|hold=..|fade_min=..|fade_max=..|poses=.. become two phases)
@@ -90,6 +92,9 @@ class ARAG_FatePhaseDef
 class ARAG_FateDef
 {
 	string m_sName = "fate";
+	string m_sGoal = "inherit";		//!< the net's velocity target: inherit | zero | fade
+	float m_fGoalHold = 0;			//!< fade: s at the inherited target first
+	float m_fGoalFade = 1.5;		//!< fade: s to ease it to 0
 	ref array<ref ARAG_FatePhaseDef> m_aPhases = {};
 	// old-format fields (read, turned into phases by Legacy)
 	protected string m_sOldDriver = "";
@@ -120,6 +125,16 @@ class ARAG_FateDef
 				return true;
 		}
 		return false;
+	}
+
+	//! the net's velocity target, one line
+	string GoalText()
+	{
+		if (m_sGoal == "zero")
+			return "velocity target 0 (stand)";
+		if (m_sGoal == "fade")
+			return string.Format("velocity target: his own, held %1 s, eased to 0 over %2 s", Math.Round(m_fGoalHold * 100) * 0.01, Math.Round(m_fGoalFade * 100) * 0.01);
+		return "velocity target: his own (inherited)";
 	}
 
 	//! what it starts with (the log, the browse list)
@@ -157,6 +172,9 @@ class ARAG_FateDef
 		switch (k)
 		{
 			case "name": m_sName = v; break;
+			case "goal": m_sGoal = v; break;
+			case "goal_hold": m_fGoalHold = v.ToFloat(); break;
+			case "goal_fade": m_fGoalFade = v.ToFloat(); break;
 			case "driver": m_sOldDriver = v; break;
 			case "poses": m_sOldPoses = v; break;
 			case "hold": m_fOldHold = v.ToFloat(); break;
@@ -194,6 +212,9 @@ class ARAG_FateDef
 	{
 		ARAG_FateDef c = new ARAG_FateDef();
 		c.m_sName = name;
+		c.m_sGoal = m_sGoal;
+		c.m_fGoalHold = m_fGoalHold;
+		c.m_fGoalFade = m_fGoalFade;
 		foreach (ARAG_FatePhaseDef p : m_aPhases)
 			c.m_aPhases.Insert(p.Copy());
 		return c;
@@ -266,6 +287,7 @@ class ARAG_FateTable
 	static const ref array<string> ZONES = {"any", "head", "chest", "stomach", "arms", "legs", "none"};
 	static const ref array<string> TRAINED = {"any", "yes", "no"};
 	static const ref array<string> DRIVERS = {"net", "pose", "limp"};
+	static const ref array<string> GOALS = {"inherit", "zero", "fade"};
 
 	ref array<ref ARAG_FateDef> m_aFates = {};
 	ref array<ref ARAG_FateRule> m_aRules = {};
@@ -508,7 +530,7 @@ class ARAG_FateTable
 		f.WriteLine("# Active Ragdoll fate table (director FATE DESIGN). Fates are timelines of phases. Rules: the FIRST match wins.");
 		foreach (ARAG_FateDef d : m_aFates)
 		{
-			f.WriteLine("fate|name=" + d.m_sName);
+			f.WriteLine(string.Format("fate|name=%1|goal=%2|goal_hold=%3|goal_fade=%4", d.m_sName, d.m_sGoal, d.m_fGoalHold, d.m_fGoalFade));
 			foreach (ARAG_FatePhaseDef p : d.m_aPhases)
 				f.WriteLine(p.Line(d.m_sName));
 		}

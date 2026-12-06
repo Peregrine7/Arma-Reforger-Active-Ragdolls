@@ -381,7 +381,7 @@ class ARAG_NetTest
 	}
 
 	//! the game's own walk: his controller asked to move (every frame until our solver has him)
-	protected static void DriveWalk(IEntity soldier, string moveSpec)
+	static void DriveWalk(IEntity soldier, string moveSpec)
 	{
 		SCR_ChimeraCharacter ch = SCR_ChimeraCharacter.Cast(soldier);
 		if (!ch || moveSpec == "-")
@@ -402,14 +402,24 @@ class ARAG_NetTest
 			move = parts[0];
 			speed = parts[1].ToFloat();
 		}
-		vector dir = vector.Forward;
-		if (move == "back")
-			dir = vector.Forward * -1;
-		else if (move == "left")
-			dir = vector.Right * -1;
-		else if (move == "right")
-			dir = vector.Right;
-		cc.SetMovement(speed, dir);
+		cc.SetMovement(speed, MoveDir(move));
+	}
+
+	//! fwd / back / left / right / fwd-left / fwd-right / back-left / back-right -> his local direction (x right, z forward)
+	static vector MoveDir(string move)
+	{
+		vector dir = vector.Zero;
+		if (move.Contains("fwd"))
+			dir = dir + vector.Forward;
+		if (move.Contains("back"))
+			dir = dir - vector.Forward;
+		if (move.Contains("left"))
+			dir = dir - vector.Right;
+		if (move.Contains("right"))
+			dir = dir + vector.Right;
+		if (dir.LengthSq() < 0.001)
+			return vector.Forward;
+		return dir.Normalized();
 	}
 
 	//! our ragdoll (just taken over) runs this test's net and goal

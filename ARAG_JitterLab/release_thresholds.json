@@ -88,5 +88,59 @@
   },
   "l1": {
     "failed": 0
+  },
+  "p1_neck_grab_l": {
+    "sym": 1000000000.0
+  },
+  "p1_side_grab_l": {
+    "sym": 1000000000.0
+  },
+  "p1_side_grab_r": {
+    "sym": 1000000000.0
+  },
+  "p1_kick": {
+    "sym": 1000000000.0
+  },
+  "p1_leg_pump": {
+    "sym": 1000000000.0
+  },
+  "s*": {
+    "fell": 0,
+    "speed_keep": 1.5,
+    "speed_keep_lo": 0.5
+  },
+  "s2": {
+    "fell": 1000000000.0,
+    "speed_keep": 1000000000.0,
+    "speed_keep_lo": -1
+  },
+  "s3": {
+    "fell": 0,
+    "crouch_hgt": 0.75,
+    "crouch_hgt_lo": 0.2
+  },
+  "c*": {
+    "fell": 0,
+    "v_err": 0.5,
+    "drift": 3.0
+  },
+  "c6": {
+    "fell": 0,
+    "v_err": 0.5,
+    "drift": 1.0,
+    "crouch_hgt": 0.75,
+    "crouch_hgt_lo": 0.2
+  },
+  "c7": {
+    "crouch_hgt": 0.75,
+    "crouch_hgt_lo": 0.2
+  },
+  "c8": {
+    "crouch_hgt": 0.75,
+    "crouch_hgt_lo": 0.2
+  },
+  "c4": {
+    "fell": 0,
+    "drift": 1.0
   }
 }

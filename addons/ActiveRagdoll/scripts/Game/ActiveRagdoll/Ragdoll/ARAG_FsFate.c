@@ -42,6 +42,11 @@ class ARAG_FsFate
 	float m_fStrength = 1;
 	int m_iPose;
 	bool m_bNetOff;
+	// the NET's velocity target (ARAG_FateDef.m_sGoal): x the goal he had at the take-over
+	string m_sGoal = "inherit";
+	float m_fGoalHold;
+	float m_fGoalFade = 1.5;
+	protected float m_fGoalT;		//!< s since this fate began
 
 	protected ARAG_FatePhase Add(float dur, float netW, float strength, int pose = 0, bool netOff = false)
 	{
@@ -222,6 +227,10 @@ class ARAG_FsFate
 		m_fStr0 = strength;
 		m_bTrained = def.UsesNet();
 		m_bPose = def.First() == "pose";
+		m_sGoal = def.m_sGoal;
+		m_fGoalHold = def.m_fGoalHold;
+		m_fGoalFade = def.m_fGoalFade;
+		m_fGoalT = 0;
 		foreach (ARAG_FatePhaseDef pd : def.m_aPhases)
 		{
 			float st = pd.m_fStrength;
@@ -253,6 +262,7 @@ class ARAG_FsFate
 	//! once a frame: the values for the policy
 	void Update(float dt)
 	{
+		m_fGoalT += dt;
 		if (m_iPh >= m_aPh.Count())
 			return;
 		ARAG_FatePhase p = m_aPh[m_iPh];
@@ -272,8 +282,21 @@ class ARAG_FsFate
 		}
 	}
 
+	//! the share of the take-over's velocity target in force now: 1 inherit, 0 zero, fade: held, then eased to 0
+	float GoalScale()
+	{
+		if (m_sGoal == "zero")
+			return 0;
+		if (m_sGoal != "fade")
+			return 1;
+		float a = Math.Clamp((m_fGoalT - m_fGoalHold) / Math.Max(m_fGoalFade, 0.01), 0, 1);
+		return 1 - a * a * (3 - 2 * a);
+	}
+
 	void ApplyTo(ARAG_FsAmpPolicy amp)
 	{
+		if (amp.m_bGoalTake)
+			amp.m_vGoalW = amp.m_vGoalTake * GoalScale();
 		amp.m_fNetW = m_fNetW;
 		amp.m_fStrength = m_fStrength;
 		amp.m_iPose = m_iPose;

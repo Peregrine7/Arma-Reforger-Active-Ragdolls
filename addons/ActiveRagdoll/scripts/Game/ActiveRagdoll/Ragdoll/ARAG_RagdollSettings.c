@@ -8,14 +8,13 @@ class ARAG_RagdollSettings
 	static bool s_bReplaceVanilla = true;
 	static bool s_bFeatherstone = true;		//!< replaced ragdolls switch to our Featherstone solver once taken over
 	static bool s_bFsBalance = true;		//!< TEST: every take-over (game deaths / hits too) balances with the net
-	static string s_sFsPolicy = "$profile:ARAG_FsAmp.txt";
+	static string s_sFsPolicy = "$profile:ARAG_FsStudentWalk_09RL1.txt";	//!< the shipped net (ARAG_Data; a $profile copy overrides it)
 	static bool s_bTestCam = true;		//!< test modes: the test camera (follows the spawns, orbits) and the HUD
-	static bool s_bFallNet = true;		//!< the walk / crouch net losing him hands over to the FALL net (soft landing)
-	static string s_sFallPolicy = "$profile:ARAG_FsFall.txt";
+	static bool s_bFallNet = false;		//!< the walk / crouch net losing him hands over to the FALL net (soft landing) - none for the symmetric model yet
+	static string s_sFallPolicy = "$profile:ARAG_FsFallSym.txt";
 	static vector s_vFsGoal;		//!< AMP goal velocity (x right, z forward, m/s)
 	static bool s_bFsGoalFromMotion = true;	//!< ...or his own motion at the take-over (keeps doing what he was doing)
-	static bool s_bAnatJoints = true;	//!< anatomical joint limits (ARAG_FsJoints.txt) on the reference model
-	static int s_iRefModel = 0;		//!< REFERENCE MODEL: 0 OLD (built from his idle stance; the shipped AMP nets'), 1 SYMMETRIC (null stance)
+	static bool s_bAnatJoints = true;	//!< anatomical joint limits (ARAG_FsJointsSym.txt, JOINT DESIGN) on the reference model
 	static float s_fPoseChanceNet = 0.25;	//!< RELEASE: incapacitated in a trained state - share that get a random pose instead of the net
 	static int s_iLog = 1;			//!< LOG: 0 none, 1 lite (one line per event + errors), 2 verbose (everything) - ARAG_Log
 	static bool s_bFate = true;		//!< RELEASE: game take-overs fade to fetal / limp (incap) or die by hit zone (off in NET TEST / lab)
@@ -72,19 +71,21 @@ class ARAG_RagdollSettings
 		return path;
 	}
 
-	//! the reference model file and its anatomical joint table for the chosen model (s_iRefModel)
+	//! the REFERENCE MODEL (symmetric, null stance: symmetric_ref.py) and its anatomical joint table
 	static string RefFile()
 	{
-		if (s_iRefModel == 1)
-			return "$profile:ARAG_FsRefSym.txt";
-		return "$profile:ARAG_FsRef.txt";
+		return "$profile:ARAG_FsRefSym.txt";
 	}
 
 	static string JointsFile()
 	{
-		if (s_iRefModel == 1)
-			return "$profile:ARAG_FsJointsSym.txt";
-		return "$profile:ARAG_FsJoints.txt";
+		return "$profile:ARAG_FsJointsSym.txt";
+	}
+
+	//! the recorder's raw capture of his idle stance (make_ref) - only the source symmetric_ref.py builds the model from
+	static string IdleCaptureFile()
+	{
+		return "$profile:ARAG_FsRefIdle.txt";
 	}
 
 	//! Copy into a ragdoll before Build

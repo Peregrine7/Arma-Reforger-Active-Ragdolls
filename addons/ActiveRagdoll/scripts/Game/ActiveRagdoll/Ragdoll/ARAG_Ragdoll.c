@@ -6274,7 +6274,10 @@ class ARAG_RagdollEntity : GenericEntity
 		{
 			// the AMP net (fs_amp.py, distilled): goal velocity = the director's (zero = stand)
 			ARAG_FsAmpPolicy amp = ARAG_FsAmpPolicy.Create(m_sFsPolicy);
-			if (amp.Load(m_sFsPolicy, m_Fs))
+			bool oldNet = !ARAG_FsStudentPolicy.Cast(amp);
+			if (oldNet)
+				ARAG_Log.V(string.Format("[ActiveRagdoll][fs] %1 is an AMP net (\"fsamp\"): those were trained on the removed OLD reference model - not used, he goes limp. Pick a student net (\"fsstudent\")", m_sFsPolicy), LogLevel.ERROR);
+			if (!oldNet && amp.Load(m_sFsPolicy, m_Fs))
 			{
 				if (m_bFate)
 				{
@@ -6323,6 +6326,11 @@ class ARAG_RagdollEntity : GenericEntity
 					amp.m_vGoalW = fr * m_vFsGoal[0] + ff * m_vFsGoal[2];
 				}
 				m_FsAmp = amp;
+				// the take-over's target: a FATE decides what becomes of it (inherit / zero / fade to 0)
+				amp.m_vGoalTake = amp.m_vGoalW;
+				amp.m_bGoalTake = true;
+				if (m_bFate && m_Fate)
+					m_Fate.ApplyTo(amp);
 				how = string.Format("AMP net %1, goal (right, forward) %2, %3 m/s", m_sFsPolicy, m_vFsGoal[0], m_vFsGoal[2]);
 			}
 			else
@@ -6343,12 +6351,10 @@ class ARAG_RagdollEntity : GenericEntity
 	}
 
 	//------------------------------------------------------------------------------------------------
-	// REFERENCE MODEL: every take-over runs the SAME model the net trained on ($profile:ARAG_FsRef.txt, made by the
-	// motion recorder from his idle stance). His pose at the take-over is measured in its joints exactly as the
+	// REFERENCE MODEL: every take-over runs the SAME model the net trained on (ARAG_FsRefSym.txt: the symmetric
+	// null-stance model, symmetric_ref.py). His pose at the take-over is measured in its joints exactly as the
 	// recorder measures the training clips: joints relative to the idle rest, root relative to the reference's facing.
 	//------------------------------------------------------------------------------------------------
-	static const string FS_REF = "$profile:ARAG_FsRef.txt";
-	static const string FS_JOINTS = "$profile:ARAG_FsJoints.txt";	//!< anatomical joints for the reference model (fs_joints.py)
 	bool m_bFsNoRef;			//!< build the model from his current pose (the recorder making the reference)
 	IEntity m_FsPoseSource;		//!< whose skeleton gives the pose (default: the soldier we skin)
 

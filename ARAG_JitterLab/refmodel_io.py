@@ -1,4 +1,4 @@
-"""Read / write the solver's reference model file (ARAG_FsRef.txt and its copies) with every line kept.
+"""Read / write the solver's reference model file (ARAG_FsRefSym.txt, the idle capture and copies) with every line kept.
 
   link  i name parent type  axis(3) tree(3)  rr(9, rows)  com(3) mass  Ic(9)  restR(9, rows: local -> world)  restP(3)
   sphere li x y z r          (link coords)

@@ -1014,7 +1014,7 @@ PISTOL = '{42A502E3BB727CEB}Prefabs/Characters/Factions/BLUFOR/US_Army/Character
 RIFLE = '{6058AB54781A0C52}Prefabs/Characters/Factions/BLUFOR/US_Army/Character_US_AMG.et'   # a rifleman kit; the lab log says 'NO rifle' if not
 MOCAP_API = 13          # the Workbench build the recorder needs (ARAG_JitterLab.API): reference limits per its bend
 MOCAP_CLIPS = [
-    ('idle', {'motion': 0, 'duration': 6, 'make_ref': 1}),   # FIRST (as idle__unarmed): its model becomes $profile:ARAG_FsRef.txt
+    ('idle', {'motion': 0, 'duration': 6, 'make_ref': 1}),   # FIRST; --capture_idle: its model -> $profile:ARAG_FsRefIdle.txt (symmetric_ref.py's source)
     ('walk_fwd', {'motion': 1, 'speed': 1, 'duration': 6}),
     ('walk_back', {'motion': 2, 'speed': 1, 'duration': 6}),
     ('side_left', {'motion': 3, 'speed': 1, 'duration': 6}),
@@ -1096,13 +1096,10 @@ def _mocap_clips(a, lab):
     else:
         want = RIFLE_NEW if a.only == 'rifle' else (a.only.split(',') if a.only else None)   # --only rifle: the rifle set
     clips = MOCAP_CLIPS if not want else [c for c in MOCAP_CLIPS if c[0] in want]
-    sym = getattr(a, 'ref', 'old') == 'sym'
-    if getattr(a, 'keep_ref', False) or sym:
-        # the symmetric model is built by symmetric_ref.py, never by the game: no make_ref on it
+    if not getattr(a, 'capture_idle', False):
+        # the reference (symmetric) model is built by symmetric_ref.py, never by the game: no raw capture unless asked
         clips = [(n, {k: v for k, v in o.items() if k != 'make_ref'}) for n, o in clips]
-    # which reference model the game records in (the director's menu otherwise): 0 old, 1 symmetric
-    clips = [(n, {**o, 'ref_model': 1 if sym else 0}) for n, o in clips]
-    print('recording in the', 'SYMMETRIC (ARAG_FsRefSym.txt)' if sym else 'OLD (ARAG_FsRef.txt)', 'reference model', flush=True)
+    print('recording in the SYMMETRIC reference model (ARAG_FsRefSym.txt)', flush=True)
     if a.only:
         # the clips about to be overwritten are kept: mocap_archive/<date_time>/
         old = [f for n, _ in clips for f in (n + '.csv', n + '_model.txt', n + '_weapon.txt') if os.path.exists(os.path.join('mocap', f))]
@@ -1129,13 +1126,12 @@ def _mocap_clips(a, lab):
             with open(os.path.join('mocap', name + '_weapon.txt'), 'w') as fw:
                 fw.write(f'type {mw.group(1)} kg {mw.group(2)}' + chr(10))
         if opt.get('make_ref'):
-            # a NEW reference: the game builds the soles level on the ground of his (lopsided) idle stance - make
-            # both feet the same before anything uses it (symmetric_soles.py)
+            # a NEW raw capture of his idle stance: the soles level on the ground of his (lopsided) stance - make
+            # both feet the same (symmetric_soles.py); symmetric_ref.py builds the reference model from it
             import symmetric_soles
-            prof = os.path.join(os.path.dirname(lab.dir), 'ARAG_FsRef.txt')
+            prof = os.path.join(os.path.dirname(lab.dir), 'ARAG_FsRefIdle.txt')
             symmetric_soles.fix(prof)
-            shutil.copy(prof, os.path.join('mocap', 'ref.txt'))
-            print('NEW reference model: copy it to addons/ActiveRagdoll/ARAG_Data/ARAG_FsRef.txt for training and the shipped addon', flush=True)
+            print('NEW idle capture ($profile:ARAG_FsRefIdle.txt): python symmetric_ref.py rebuilds the reference model from it', flush=True)
         df = pd.read_csv(dst)
         r0 = df.iloc[0]
         worst = 0.0
@@ -1194,8 +1190,7 @@ def main():
     p.add_argument('--only', default='')
     p = sub.add_parser('mocap', help='record reference motion from a ghost soldier (our joint coordinates)')
     p.add_argument('--only', default='', help="comma list of clips, 'rifle' (the rifle set) or 'stand' (stand_unarmed + accel_fwd)")
-    p.add_argument('--keep_ref', action='store_true', help='re-record idle__unarmed without rebuilding the reference model')
-    p.add_argument('--ref', choices=('old', 'sym'), default='sym', help='reference model to record in: sym (symmetric_ref.py, default) or old (his idle stance)')
+    p.add_argument('--capture_idle', action='store_true', help="idle__unarmed also saves the raw idle-stance model ($profile:ARAG_FsRefIdle.txt) symmetric_ref.py builds the reference from")
     p = sub.add_parser('noise')
     p.add_argument('--body', type=int, default=0)
     p.add_argument('--rate', type=int, default=60)

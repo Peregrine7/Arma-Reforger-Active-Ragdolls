@@ -193,7 +193,7 @@ def page(rows):
     lines = ['---', 'cssclasses:', '  - full-width', '---', 'Date: ' + time.strftime('%Y-%m-%d'), 'Title: Mocap Library', 'Tags: #active-ragdoll #training #mocap', '',
              '# Mocap Library', '', 'Back to [[Neural Net MOC]] · [[Training Plan]]', '',
              'Every clip recorded from the game (`ARAG_JitterLab/mocap/`), drawn as stick figures (side, front, top).', '',
-             '- **Model:** recorded in the ' + ('SYMMETRIC reference model (`ARAG_FsRefSym.txt`, null stance T-pose)' if fj.SYM else 'OLD reference model (`ARAG_FsRef.txt`, his idle stance)') + f', {time.strftime("%d %b %Y")}. Joint values only mean something in that model.',
+             '- **Model:** recorded in the SYMMETRIC reference model (`ARAG_FsRefSym.txt`, null stance T-pose)' + f', {time.strftime("%d %b %Y")}. Joint values only mean something in that model.',
              "- **Velocities:** in the character's own facing frame (the game's soldier entity; older clips: his chest), the mean over the middle half, 0.25 s smoothing. `accel_fwd` ramps walk -> run -> sprint, so its mean is the middle of the ramp; see peak.",
              '- **Past range:** the worst joints beyond the joint ranges (deg). Those frames cannot be tracked exactly on our body.',
              '- **Names:** every clip says what he holds: `__unarmed`, `__pistol` (1.1 kg), `__rifle` (4.0 kg).',
