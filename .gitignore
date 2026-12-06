@@ -2,6 +2,7 @@
 # Everything else in the Workbench folder (other addons, profile, logs, training runs, mocap) stays out.
 /*
 !/.gitignore
+!/BUGS.md
 !/addons/
 /addons/*
 !/addons/ActiveRagdoll/
