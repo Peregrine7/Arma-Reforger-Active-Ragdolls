@@ -1,0 +1,23 @@
+GameProject {
+ ID "ActiveRagdollDev"
+ GUID "777499CE1834503C"
+ TITLE "Active Ragdoll (dev)"
+ Dependencies {
+  "58D0FB3206B6F859"
+  "714AA7680AA13FFA"
+ }
+ Configurations {
+  GameProjectConfig PC {
+  }
+  GameProjectConfig XBOX_ONE {
+  }
+  GameProjectConfig XBOX_SERIES {
+  }
+  GameProjectConfig PS4 {
+  }
+  GameProjectConfig PS5 {
+  }
+  GameProjectConfig HEADLESS {
+  }
+ }
+}

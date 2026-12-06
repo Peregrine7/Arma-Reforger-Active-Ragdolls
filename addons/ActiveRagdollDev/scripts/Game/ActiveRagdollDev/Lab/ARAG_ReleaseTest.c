@@ -515,7 +515,7 @@ class ARAG_ReleaseTest
 		m_Dir = dir;
 		m_sSuite = suite;
 		if (!ARAG_SlopePatch.Exists())
-			ARAG_SlopePatch.Build(dir);
+			ARAG_SlopePatchBuild.Build(dir);
 		ARAG_TestCourse.Build(dir);
 		FileIO.MakeDirectory("$profile:ARAG_Tests");
 		FileIO.MakeDirectory("$profile:ARAG_Tests/release");

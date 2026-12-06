@@ -9,7 +9,7 @@
 //!
 //! Started by the director (mode NET TEST) or by Python through the JITTER LAB ("amptest" job, enf_test.py).
 //------------------------------------------------------------------------------------------------
-class ARAG_NetTestRec
+class ARAG_NetTestRec : ARAG_StepRecorder
 {
 	protected ref FileHandle m_F;
 	int m_iSteps;
@@ -76,7 +76,7 @@ class ARAG_NetTestRec
 	}
 
 	//! one solver step (called by the ragdoll right after each Step)
-	void Row(ARAG_FsRagdoll fs)
+	override void Row(ARAG_FsRagdoll fs)
 	{
 		if (!m_F)
 			return;
@@ -264,7 +264,7 @@ class ARAG_NetTest
 		}
 		ParseTrials(trials, m_aT);
 		float tanUsed = 0;
-		if (m_fSlopeTarget > 0 && ARAG_SlopePatch.Build(dir))
+		if (m_fSlopeTarget > 0 && ARAG_SlopePatchBuild.Build(dir))
 		{
 			vector sp;
 			vector su;

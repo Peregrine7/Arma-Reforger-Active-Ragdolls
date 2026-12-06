@@ -1,0 +1,58 @@
+HorizontalLayoutWidgetClass {
+ Name "ARAG_Settings"
+ components {
+  ARAG_SettingsSubMenu "{38E09A2A5C86BF14}" {
+  }
+ }
+ {
+  ScrollLayoutWidgetClass "{9ED7BC71C32F8F9B}" {
+   Name "ScrollLayout0"
+   Slot LayoutSlot "{9C5D22957AF4E9F0}" {
+    Padding -2 72 2 0
+    SizeMode Fill
+    FillWeight 1.433
+   }
+   Color 0.761 0.392 0.078 1
+   style Small
+   {
+    VerticalLayoutWidgetClass "{097184AF60496D2A}" {
+     Name "Content"
+     Slot AlignableSlot "{F067062073FEE00C}" {
+      HorizontalAlign 3
+      VerticalAlign 3
+      Padding -4 0 10 0
+     }
+     {
+      VerticalLayoutWidgetClass "{27A678043468ECEE}" : "{FEEEB639F2735BA1}UI/layouts/Menus/SettingsMenu/CustomWidgets/SettingsTitle.layout" {
+       Name "TitlePerformance"
+       Slot LayoutSlot "{10598A90444F0761}" {
+       }
+       components {
+        SCR_LabelComponent "{58B30C1A8E56F0FF}" {
+         m_sLabel "Performance"
+        }
+       }
+      }
+      ButtonWidgetClass "{353DE8FC40D6ED64}" : "{4A41296C0E9A889F}UI/layouts/WidgetLibrary/WLib_Slider.layout" {
+       Name "MaxRagdolls"
+       Slot LayoutSlot "{7B89CCE382769EA5}" {
+        Padding 4 4 4 4
+       }
+       components {
+        SCR_SliderComponent "{548294960C7399D9}" {
+         m_fMinValue 0
+         m_fMaxValue 10
+         m_fStep 1
+         m_sLabel "Active ragdolls at once (0 = off)"
+         m_sLabelLayout "{F003823FF141983C}UI/layouts/Menus/SettingsMenu/CustomWidgets/SettingsLabel.layout"
+         m_sFormatText "%1"
+         m_bRoundValue 1
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

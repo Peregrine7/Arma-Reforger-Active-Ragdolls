@@ -392,7 +392,7 @@ class ARAG_FateDesign
 	{
 		m_Dir = dir;
 		if (!ARAG_SlopePatch.Exists())
-			ARAG_SlopePatch.Build(dir);
+			ARAG_SlopePatchBuild.Build(dir);
 		ARAG_TestCourse.Build(dir);
 		ARAG_FateTable.Get();
 		ARAG_PoseLib.Get();

@@ -74,7 +74,7 @@ class ARAG_TestMenu
 		if (!s_mSet)
 			s_mSet = new map<string, float>();
 		if (!ARAG_SlopePatch.Exists())
-			ARAG_SlopePatch.Build(dir);
+			ARAG_SlopePatchBuild.Build(dir);
 		ARAG_TestCourse.Build(dir);
 	}
 

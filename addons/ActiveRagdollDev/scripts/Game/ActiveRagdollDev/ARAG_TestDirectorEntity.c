@@ -868,6 +868,7 @@ class ARAG_TestDirectorEntity : GenericEntity
 	//! Copies the Own Ragdoll attributes into the global settings every replacement uses
 	protected void PushRagdollSettings()
 	{
+		ARAG_Mod.s_Director = this;	// our attributes win over the player's Options settings
 		ARAG_RagdollSettings.s_bReplaceVanilla = m_bRagReplaceVanilla;
 		ARAG_RagdollSettings.s_fStrength = m_fRagStrength;
 		ARAG_RagdollSettings.s_fDampScale = m_fRagDamping;

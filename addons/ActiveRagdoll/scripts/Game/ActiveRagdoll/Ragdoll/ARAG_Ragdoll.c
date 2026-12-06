@@ -379,7 +379,7 @@ class ARAG_RagdollEntity : GenericEntity
 	string m_sFsPolicy = "$profile:ARAG_FsBalance.txt";
 	protected bool m_bFsTried;
 	bool m_bFsFrozen;		//!< MOTION RECORDER: the model only (no stepping, no posing of the bodies)
-	ref ARAG_NetTestRec m_FsRec;	//!< NET TEST: one row per solver step (ARAG_NetTest)
+	ref ARAG_StepRecorder m_FsRec;	//!< NET TEST: one row per solver step (ARAG_NetTest)
 	protected ref array<int> m_aMcAxis;	//!< recorder: per body, the bone axis (1-based, signed) that points to his right (torso / head)
 	protected ref array<vector> m_aMcCorr;	//!< recorder: per link, sampled frame -> model frame (fixed, from the first sample)
 	protected vector m_vMcRootCorr;		//!< recorder: model root - sampled root on the first sample (the take-over's ground lift)

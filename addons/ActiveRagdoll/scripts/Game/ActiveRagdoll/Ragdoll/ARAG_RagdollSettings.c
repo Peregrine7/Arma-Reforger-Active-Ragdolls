@@ -53,17 +53,17 @@ class ARAG_RagdollSettings
 	static float s_fDampScale = 1.0;
 	static float s_fJointViscosity = 1.0;
 	static bool s_bCapsuleFeet = true;
-	static bool s_bTwinSole = true;
+	static bool s_bTwinSole = false;	// as the test director (Bullet-era)
 	static bool s_bSimpleBody;
 	static bool s_bSprungAnkles;			//!< 11-body only: separate feet - toes up / down by muscles, sideways roll on a stiff spring
 	static float s_fAnkleSpringK = 600;		//!< N m/rad per ankle, solver-side engine spring
 	static float s_fAnkleSpringD = 0.006;	//!< engine spring damping (0..1; keep K x D small - see the ragdoll)
 	static bool s_bSymmetricStart;
-	static bool s_bFootGlue = true;
+	static bool s_bFootGlue = false;	// as the test director (Bullet-era)
 	static bool s_bMuscleTorque = true;
 	static bool s_bMuscleNoTwist = true;
 	static bool s_bSpringWithMuscles = false;
-	static float s_fJointSpringK = 0.1;
+	static float s_fJointSpringK = 0.05;	// as the test director
 	static float s_fJointSpringDamp = 0.04;
 	static bool s_bSpringRelaxedOnly = false;
 	static bool s_bExactLimits = false;
@@ -72,8 +72,8 @@ class ARAG_RagdollSettings
 	static bool s_bDebugDraw = false;
 	static bool s_bLabels = false;
 	static ref ARAG_RagBehavior s_Behavior;		//!< null = flop
-	static bool s_bMuscles = false;				//!< muscle layer (off in normal scenarios until tuned)
-	static float s_fMuscleStrength = 1.0;
+	static bool s_bMuscles = true;				//!< muscle layer (Bullet-era; as the test director)
+	static float s_fMuscleStrength = 3;	// as the test director (Bullet-era)
 	static float s_fMuscleTone = 0.05;
 	static float s_fMuscleActive = 1.0;
 	static float s_fMuscleDamping = 0.2;
@@ -92,7 +92,7 @@ class ARAG_RagdollSettings
 		int c = name.LastIndexOf(":");
 		if (c >= 0)
 			name = name.Substring(c + 1, name.Length() - c - 1);
-		array<string> tries = {"$ActiveRagdoll:ARAG_Data/" + name, "ARAG_Data/" + name};
+		array<string> tries = {"$ActiveRagdoll:ARAG_Data/" + name, "$ActiveRagdollDev:ARAG_Data/" + name, "ARAG_Data/" + name};	// the dev addon keeps the nets that do not ship
 		foreach (string t : tries)
 		{
 			if (FileIO.FileExists(t))

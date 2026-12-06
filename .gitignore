@@ -6,6 +6,7 @@
 !/addons/
 /addons/*
 !/addons/ActiveRagdoll/
+!/addons/ActiveRagdollDev/
 !/ARAG_JitterLab/
 /ARAG_JitterLab/*
 !/ARAG_JitterLab/*.py

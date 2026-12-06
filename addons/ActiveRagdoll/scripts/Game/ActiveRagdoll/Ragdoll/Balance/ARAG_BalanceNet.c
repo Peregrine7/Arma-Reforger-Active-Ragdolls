@@ -44,8 +44,15 @@ class ARAG_BalanceNet : ARAG_BalanceReflex
 
 	// LAYOUTS: hidden layers in order, R = recurrent (leaky, memory / rhythm), F = feed-forward (tanh)
 	static bool s_bPoseServo;				//!< muscles also servo toward the Standing pose (off = net only)
-	static int s_iLayout;					//!< chosen layout (director); 0 = the original single recurrent layer
+	static int s_iLayout = 3;				//!< chosen layout (3 = as the test director); 0 = the original single recurrent layer
 	protected static int s_iLayoutBuilt = -1;
+
+	static float Gaussian()
+	{
+		float u1 = Math.Max(Math.RandomFloat01(), 0.000001);
+		float u2 = Math.RandomFloat01();
+		return Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(Math.PI2 * u2);
+	}
 	protected static ref array<int> s_aLayerSize;
 	protected static ref array<bool> s_aLayerRec;
 	static const int MAX_UNITS = 64;		//!< all hidden units together
@@ -276,13 +283,13 @@ class ARAG_BalanceNet : ARAG_BalanceReflex
 			int nin = LayerIn(ly);
 			float sIn = 1 / Math.Sqrt(nin);
 			for (int k = 0; k < nl * nin; k++)
-				p.m_aW[w + k] = ARAG_BalanceTrainer.Gaussian() * sIn;
+				p.m_aW[w + k] = Gaussian() * sIn;
 			w += nl * nin;
 			if (s_aLayerRec[ly])
 			{
 				float sRec = 0.8 / Math.Sqrt(nl);
 				for (int k2 = 0; k2 < nl * nl; k2++)
-					p.m_aW[w + k2] = ARAG_BalanceTrainer.Gaussian() * sRec;
+					p.m_aW[w + k2] = Gaussian() * sRec;
 				w += nl * nl;
 			}
 		}

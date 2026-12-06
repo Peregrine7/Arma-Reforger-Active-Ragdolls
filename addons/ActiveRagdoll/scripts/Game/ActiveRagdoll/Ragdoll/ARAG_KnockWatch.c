@@ -25,6 +25,7 @@ class ARAG_KnockWatch
 		if (!character)
 			return;
 		BaseWorld w = character.GetWorld();
+		ARAG_Mod.Started(w);	// the first character of a new world starts the mod (every mission)
 		if (!s_aChars || s_World != w)
 		{
 			s_aChars = {};
