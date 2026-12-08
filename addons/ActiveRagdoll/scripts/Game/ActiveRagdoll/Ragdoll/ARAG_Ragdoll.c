@@ -324,7 +324,6 @@ class ARAG_RagdollEntity : GenericEntity
 	bool m_bKnock;				//!< a KNOCKDOWN (alive, the game ragdolled him): the net at full strength, then back to the game
 	protected float m_fKnockT;
 	protected float m_fUpT;
-	protected int m_iInheritWait;	//!< frames still animated (bone velocities sampled) before the freeze
 	string m_sMotionFrom = "his overall velocity only";	//!< where the take-over's joint motion came from (the log)
 	protected float m_fPendingT;
 	// bone velocities of the character while the game still moves him (handed to our bodies at take-over)
@@ -408,17 +407,12 @@ class ARAG_RagdollEntity : GenericEntity
 			CharacterAnimationComponent ca = CharacterAnimationComponent.Cast(character.FindComponent(CharacterAnimationComponent));
 			CharacterEntity cce = CharacterEntity.Cast(character);
 			bool gameRagdoll = (ca && ca.IsRagdollActive()) || (cce && cce.GetCharacterPhysicsComponent() && cce.GetCharacterPhysicsComponent().IsRagdollEnabled());
-			if (!gameRagdoll && ca && moving)
+			// his joints' motion, measured before (no delay). With the game's ragdoll already on he freezes a frame
+			// later: the presampler keeps sampling him meanwhile and stage 1 takes it again (fresher)
+			rag.TakePresampled(character);
+			if (!gameRagdoll && ca)
 			{
-				// MOVING (e.g. walking): a few more animated frames so his bone velocities are sampled, then frozen
-				rag.m_bInheritMotion = true;
-				rag.m_iInheritWait = 4;
-				rag.m_iPendingStage = 0;	// 0: a game ragdoll (death) is asked off first; 1 samples, then freezes
-			}
-			else if (!gameRagdoll && ca)
-			{
-				rag.TakePresampled(character);	// his joints' motion, measured before (no delay: frozen right here)
-				ca.Deactivate(character);
+				ca.Deactivate(character);	// frozen right here
 				rag.m_iPendingStage = 2;
 			}
 		}
@@ -915,6 +909,13 @@ class ARAG_RagdollEntity : GenericEntity
 	}
 
 	//! Our ragdoll driving this character, if any
+	//! a take-over still in progress (his animation not frozen / ours not built yet): the presampler keeps sampling him
+	static bool IsPendingFor(IEntity character)
+	{
+		ARAG_RagdollEntity r = FindFor(character);
+		return r && r.m_Pending == character && r.m_iPendingStage < 2;
+	}
+
 	static ARAG_RagdollEntity FindFor(IEntity character)
 	{
 		for (int i = s_aChars.Count() - 1; i >= 0; i--)
@@ -1356,59 +1357,6 @@ class ARAG_RagdollEntity : GenericEntity
 		ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] take-over: joints beyond engine limits:%2 | weapon: %3", m_sTag, bad, weapon), LogLevel.WARNING);
 	}
 
-	static const int VEL_WIN = 4;		//!< frames the bone velocities are averaged over
-	protected ref array<vector> m_aBoneHist = {};	//!< ring of the last VEL_WIN frames' bone positions
-	protected ref array<float> m_aBoneHistT = {};
-	protected int m_iBoneHistN;
-	protected float m_fBoneClock;
-
-	//! Bone velocities (world) while the game still moves the character: averaged over the last VEL_WIN frames
-	//! (one frame's difference jumps when the animation does not update every frame)
-	protected void SampleBoneVelocities(IEntity ch, float dt)
-	{
-		Animation a = ch.GetAnimation();
-		if (!a || dt <= 0)
-			return;
-		vector srcMat[4];
-		ch.GetWorldTransform(srcMat);
-		int n = s_aVelBones.Count();
-		if (m_aBonePrev.Count() != n)
-		{
-			m_aBonePrev.Clear();
-			m_aBoneVel.Clear();
-			m_aBoneHist.Clear();
-			m_aBoneHistT.Clear();
-			m_iBoneHistN = 0;
-			for (int i = 0; i < n; i++)
-			{
-				m_aBonePrev.Insert(vector.Zero);
-				m_aBoneVel.Insert(vector.Zero);
-			}
-			for (int h = 0; h < n * VEL_WIN; h++)
-				m_aBoneHist.Insert(vector.Zero);
-			for (int ht = 0; ht < VEL_WIN; ht++)
-				m_aBoneHistT.Insert(0);
-		}
-		m_fBoneClock += dt;
-		int slot = m_iBoneHistN % VEL_WIN;
-		int old = slot;		// the oldest kept frame (this slot, before it is overwritten) once the ring is full
-		if (m_iBoneHistN < VEL_WIN)
-			old = 0;
-		float tOld = m_aBoneHistT[old];
-		float span = m_fBoneClock - tOld;
-		for (int k = 0; k < n; k++)
-		{
-			vector pos = BoneWorld(a, srcMat, s_aVelBones[k]);
-			if (m_iBoneHistN > 0 && span > 1e-4)
-				m_aBoneVel[k] = (pos - m_aBoneHist[old * n + k]) / span;
-			m_aBoneHist[slot * n + k] = pos;
-			m_aBonePrev[k] = pos;
-		}
-		m_aBoneHistT[slot] = m_fBoneClock;
-		m_iBoneHistN++;
-		m_bBonePrevValid = true;
-	}
-
 	//! the take-over freezes him at once: his joints' motion comes from ARAG_BoneSampler (sampled before, while
 	//! he was near us or just hit). None fresh: his overall velocity only (m_vCharVel), as before
 	protected void TakePresampled(IEntity ch)
@@ -1426,6 +1374,8 @@ class ARAG_RagdollEntity : GenericEntity
 		m_bInheritMotion = true;
 		int hips = s_aVelBones.Find("Hips");
 		m_sMotionFrom = string.Format("presampled over %1 s, hips %2 m/s", span, vel[hips].Length());
+		if (ARAG_BoneSampler.s_sLastImpact != "")
+			m_sMotionFrom = m_sMotionFrom + " (" + ARAG_BoneSampler.s_sLastImpact + ")";
 	}
 
 	protected vector BoneVel(string bone)
@@ -1553,8 +1503,6 @@ class ARAG_RagdollEntity : GenericEntity
 		if (ce)
 			cphys = ce.GetCharacterPhysicsComponent();
 		bool ragdoll = (anim && anim.IsRagdollActive()) || (cphys && cphys.IsRagdollEnabled());
-		if (m_iPendingStage < 2)
-			SampleBoneVelocities(ch, dt);
 
 		// 0: let the game's death / knock-out start (its ragdoll; on death the weapon drop), then ask it off.
 		//    His animation must stay ACTIVE meanwhile: the ragdoll state only changes in the pawn update
@@ -1571,17 +1519,13 @@ class ARAG_RagdollEntity : GenericEntity
 			m_fPendingT = 0;
 			return;
 		}
-		// 1: wait until it reports off (at most 1 s), THEN freeze his animation (holds the pose left)
+		// 1: the next frame, freeze his animation (holds the pose left) - NO waiting for the game's ragdoll to report
+		//    off: it never does once running (still on after 1 s), and every frame waited it carries him instead of
+		//    us. His physics ignores our bodies from the build on, so it cannot fight ours
 		if (m_iPendingStage == 1)
 		{
-			if (m_iInheritWait > 0)
-			{
-				m_iInheritWait--;	// MOVING: still animated, sampling his bone velocities
-				return;
-			}
-			if (ragdoll && m_fPendingT < 1.0)
-				return;
-			ARAG_Log.V(string.Format("[ActiveRagdoll] %1: game ragdoll off after %2 s (still on: %3)", ch, m_fPendingT, ragdoll), LogLevel.WARNING);
+			ARAG_Log.V(string.Format("[ActiveRagdoll] %1: freezing after %2 s (game ragdoll still on: %3)", ch, m_fPendingT, ragdoll), LogLevel.WARNING);
+			TakePresampled(ch);	// his joints' motion, measured before (ARAG_BoneSampler)
 			if (anim)
 				anim.Deactivate(ch);
 			m_iPendingStage = 2;
@@ -3657,6 +3601,8 @@ class ARAG_RagdollEntity : GenericEntity
 		fs.Finalise(origin, skin);
 		fs.m_fMargin = ARAG_RagdollSettings.s_fContactMargin;
 		fs.m_fMu = ARAG_RagdollSettings.s_fFriction;
+		fs.m_fLinDamp = ARAG_RagdollSettings.s_fLinDamp;
+		fs.m_fAngDamp = ARAG_RagdollSettings.s_fAngDamp;
 		m_aFsLink.Clear();
 		m_aFsOff.Clear();
 		for (int i2 = 0; i2 < nb; i2++)
@@ -4122,6 +4068,8 @@ class ARAG_RagdollEntity : GenericEntity
 		fs.Finalise(origin, 0.003);
 		fs.m_fMargin = ARAG_RagdollSettings.s_fContactMargin;
 		fs.m_fMu = ARAG_RagdollSettings.s_fFriction;
+		fs.m_fLinDamp = ARAG_RagdollSettings.s_fLinDamp;
+		fs.m_fAngDamp = ARAG_RagdollSettings.s_fAngDamp;
 		// DIAGNOSTIC: his centre of mass and each foot's ankle + sole spheres (relative to the origin under the pelvis)
 		vector comSum = vector.Zero;
 		float mSum = 0;
@@ -4163,11 +4111,16 @@ class ARAG_RagdollEntity : GenericEntity
 	}
 
 	//! STATUS TRACE: pelvis height / speed at 0.5, 1, 2, 3, 5, 10 s on our solver, and the moment he falls
+	protected float m_fFsTrNext;
+	protected vector m_vFsTr0;		//!< pelvis (local) at the start: the trace's distance travelled
 	protected void FsTrace(float dt)
 	{
 		vector pc = m_Fs.ComLocal(0);
 		if (m_fFsT == 0)
+		{
 			m_fFsY0 = pc[1];
+			m_vFsTr0 = pc;
+		}
 		m_fFsT += dt;
 		array<float> marks = {0.5, 1, 2, 3, 5, 10};
 		string mode = "limp";
@@ -4178,6 +4131,18 @@ class ARAG_RagdollEntity : GenericEntity
 			vector v = m_Fs.m_aL[0].m_vQdL;
 			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] our solver t %2 s (%3): pelvis %4 m (start %5), speed %6 m/s, ground force %7 N", m_sTag, marks[m_iFsLog], mode, pc[1], m_fFsY0, v.Length(), m_Fs.m_vForce[1]), LogLevel.WARNING);
 			m_iFsLog++;
+		}
+		// CONTACT TRACE, first 2 s every 0.1 s: body speed (centre of mass, horizontal) and what the contacts do
+		if (m_fFsT <= 2.05 && m_fFsT >= m_fFsTrNext)
+		{
+			m_fFsTrNext = m_fFsTrNext + 0.1;
+			vector cv = m_Fs.ComVelocity();
+			float ch = Vector(cv[0], 0, cv[2]).Length();
+			string trA = string.Format("[ActiveRagdoll][rag%1] contacts t %2: COM horiz %3 m/s, vy %4 | ground %5 (%6 slip) N %7 T %8", m_sTag, Math.Round(m_fFsT * 100) / 100, ch, cv[1], m_Fs.m_iTrG, m_Fs.m_iTrGSlip, Math.Round(m_Fs.m_fTrGN), Math.Round(m_Fs.m_fTrGT));
+			string trB = string.Format(" | world %1 (%2 slip) N %3 T %4 | redos %5 clamps %6 mu %7", m_Fs.m_iTrW, m_Fs.m_iTrWSlip, Math.Round(m_Fs.m_fTrWN), Math.Round(m_Fs.m_fTrWT), m_Fs.m_iCoulombRedos, m_Fs.m_iClamped, m_Fs.m_fMu);
+			float trD = Vector(pc[0] - m_vFsTr0[0], 0, pc[2] - m_vFsTr0[2]).Length();
+			ARAG_Log.V(trA + trB + string.Format(" | travelled %1 m | worst T/N %2 %3", trD, m_Fs.m_fTrRatio, m_Fs.m_sTrWorst), LogLevel.WARNING);
+			m_Fs.ResetTrace();
 		}
 		if (!m_bFsFell && pc[1] < m_fFsY0 - 0.3)
 		{

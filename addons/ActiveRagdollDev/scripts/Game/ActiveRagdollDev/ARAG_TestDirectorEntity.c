@@ -73,8 +73,14 @@ class ARAG_TestDirectorEntity : GenericEntity
 	[Attribute("3", UIWidgets.Slider, "RAGDOLL MANAGER: at most this many of OUR ragdolls running at once (the rest: the game's own). Priority: killed by us > near us > the rest", "1 10 1", category: "Ragdoll")]
 	protected int m_iManagerMaxOurs;
 
-	[Attribute("0.6", UIWidgets.Slider, "FRICTION of our ragdoll on the ground and objects (one value for every surface; the nets trained on 0.6 - 1.0)", "0.3 1.2 0.05", category: "Ragdoll")]
+	[Attribute("1.0", UIWidgets.Slider, "FRICTION of our ragdoll on the ground and objects (one value for every surface; the nets trained on 0.6 - 1.0)", "0.3 1.2 0.05", category: "Ragdoll")]
 	protected float m_fFriction;
+
+	[Attribute("0.05", UIWidgets.Slider, "BODY DAMPING, linear: every link braked against the world, f = -c m v (not physical - a stabiliser; the nets trained with 0.05; 0 = none)", "0 0.5 0.01", category: "Ragdoll")]
+	protected float m_fLinDamp;
+
+	[Attribute("0.85", UIWidgets.Slider, "BODY DAMPING, angular: every link's spin braked against the world, tau = -c Ic w (not physical: brakes tumbling; the nets trained with 0.85; 0 = none)", "0 2 0.05", category: "Ragdoll")]
+	protected float m_fAngDamp;
 
 	[Attribute("1", UIWidgets.CheckBox, "INCAPACITATED: once ours lies still, hand him back to the game LYING and still unconscious (the game plays its down pose and wake-up). Off = ours until he wakes, handed back standing (the game then replays its fall)", category: "Ragdoll")]
 	protected bool m_bHandBackDown;
@@ -426,6 +432,8 @@ class ARAG_TestDirectorEntity : GenericEntity
 		ARAG_RagdollSettings.s_bHitCollidersFollow = m_bHitCollidersFollow;
 		ARAG_RagdollSettings.s_fContactMargin = m_fContactMargin;
 		ARAG_RagdollSettings.s_fFriction = m_fFriction;
+		ARAG_RagdollSettings.s_fLinDamp = m_fLinDamp;
+		ARAG_RagdollSettings.s_fAngDamp = m_fAngDamp;
 		ARAG_RagdollSettings.s_bDrawOurColliders = m_bDrawOurColliders;
 		ARAG_RagdollSettings.s_bAnimateColliders = m_bAnimateColliders;
 		ARAG_HitDebug.s_bDraw = m_bDrawHitZones;

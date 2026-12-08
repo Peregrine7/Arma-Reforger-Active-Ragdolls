@@ -630,6 +630,7 @@ class ARAG_JitterLab
 		m_Fs.m_fKt = JobF("k_t", 100000);
 		m_Fs.m_fCt = JobF("c_t", 2000);
 		m_Fs.m_fMu = JobF("mu", 1);
+		m_Fs.m_bExactCoulomb = JobF("lagged", 0) == 0;	// the old lagged friction law, for comparison
 		m_Fs.m_fH = 1.0 / Math.Max(JobF("fs_hz", 60), 1);
 		m_Fs.m_fLinDamp = JobF("lin_damp", 0.05);
 		m_Fs.m_fAngDamp = JobF("ang_damp", 0.85);
@@ -654,6 +655,13 @@ class ARAG_JitterLab
 		float drop = JobF("drop", 0);
 		if (drop > 0)
 			m_Fs.m_aL[0].m_vPos = m_Fs.m_aL[0].m_vPos + vector.Up * drop;
+		// FRICTION sanity (jitterlab.py fsrag --set-name friction): start sunk into the ground, and / or sliding
+		float sink = JobF("sink", 0);
+		if (sink > 0)
+			m_Fs.m_aL[0].m_vPos = m_Fs.m_aL[0].m_vPos - vector.Up * sink;
+		float vx = JobF("vx", 0);
+		if (vx != 0)
+			m_Fs.m_aL[0].m_vQdL = Vector(vx, 0, 0);	// root frame = world at the rest pose
 		string id = string.Format("%1", m_iJob);
 		m_FsFile = FileIO.OpenFile(DIR + "rec_" + id + ".csv", FileMode.WRITE);
 		if (!m_FsFile)

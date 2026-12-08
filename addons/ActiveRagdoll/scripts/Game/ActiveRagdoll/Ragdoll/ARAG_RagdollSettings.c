@@ -25,7 +25,13 @@ class ARAG_RagdollSettings
 	//! surfaces this much further out along their normal (his mesh is bigger than our contact spheres: limbs sank
 	//! into the ground and walls). The net's height input is measured from the raised floor, as in training
 	static float s_fContactMargin = 0;
-	static float s_fFriction = 0.6;	//!< our solver's friction (terrain and objects alike; the nets trained on 0.6 - 1.0)
+	static float s_fFriction = 1.0;	//!< our solver's friction (terrain and objects alike; the nets trained on 0.6 - 1.0; 1.0 = the training default)
+	//! BODY DAMPING of our solver: every link braked against the WORLD (f = -lin m v at its centre of mass,
+	//! tau = -ang Ic w). Not physical (air drag is ~0.4 v^2 N on the whole body, and nothing brakes a tumble's
+	//! spin): a stabiliser (Bullet's ragdoll-demo values). The nets trained with 0.05 / 0.85; 0 / 0 = none.
+	//! Joint damping (between links) is separate: ARAG_FsRagdoll m_fJd per joint.
+	static float s_fLinDamp = 0.05;
+	static float s_fAngDamp = 0.85;
 	static bool s_bDrawOurColliders = false;
 	static bool s_bRagdollsCollide = true;	//!< our ragdolls collide with each other: solver sphere against solver sphere (not via the proxies)
 	static float s_fRagRagBeta = 0.15;		//!< ragdoll vs ragdoll: share of the overlap pushed out per step

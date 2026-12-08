@@ -880,6 +880,16 @@ def fsbench(a):
 
 
 FS_SETS = {
+    # FRICTION sanity: the limp ragdoll sliding at 3 m/s, game solver vs Python (BUGS.md: impacts / sinking
+    # stop bodies dead). Same physics both sides = same slide; the drop / sink cases show the impact friction
+    'friction': [
+        ('limp, sliding 3 m/s, mu 1.0', {'limp': 1, 'vx': 3, 'mu': 1.0, 'duration': 4}),
+        ('limp, sliding 3 m/s, mu 0.6', {'limp': 1, 'vx': 3, 'mu': 0.6, 'duration': 4}),
+        ('limp, sliding 3 m/s, dropped 10 cm', {'limp': 1, 'vx': 3, 'mu': 1.0, 'drop': 0.1, 'duration': 4}),
+        ('limp, sliding 3 m/s, starts sunk 1 cm', {'limp': 1, 'vx': 3, 'mu': 1.0, 'sink': 0.01, 'duration': 4}),
+        ('limp, sliding 3 m/s, sunk 2 cm, OLD lagged law', {'limp': 1, 'vx': 3, 'mu': 1.0, 'sink': 0.02, 'lagged': 1, 'duration': 4}),
+        ('limp, sliding 3 m/s, mu 0.6, NO body damping', {'limp': 1, 'vx': 3, 'mu': 0.6, 'lin_damp': 0, 'ang_damp': 0, 'duration': 4}),
+    ],
     # the soldier with the TRAINED balance policy (fs_train.py -> fs_export_policy.py)
     'balance': [
         ('policy: standing 10 s', {'scenario': 'fsskin', 'fs_policy': 1, 'duration': 10}),
@@ -974,8 +984,8 @@ def fsrag(a):
         links = fs_ref.build_20body(np.float32, kw['foot_mass'], kw['scale_upper'])
         if not opt.get('limp'):
             fs_ref.set_gains(links, opt.get('gain', 1.0), opt.get('ankle'))
-        ckw = {k: opt[k] for k in ('k_n', 'c_n', 'k_t', 'c_t', 'mu', 'self_k', 'self_c') if k in opt}
-        sim = fs_ref.Sim(links, np.float32, 1 / 60, **ckw)
+        ckw = {k: opt[k] for k in ('k_n', 'c_n', 'k_t', 'c_t', 'mu', 'self_k', 'self_c', 'lin_damp', 'ang_damp') if k in opt}
+        sim = fs_ref.Sim(links, np.float32, 1 / 60, coulomb='lagged' if opt.get('lagged') else 'exact', **ckw)
         ix = {l.name: i for i, l in enumerate(links)}
         import fs_self
         if opt.get('legs_in'):
@@ -988,6 +998,10 @@ def fsrag(a):
             links[ix['upperArmR']].kd *= 3
         if opt.get('drop'):
             sim.q[0][1] = sim.q[0][1] + np.float32(opt['drop'])
+        if opt.get('sink'):
+            sim.q[0][1] = sim.q[0][1] - np.float32([0, opt['sink'], 0])
+        if opt.get('vx'):
+            sim.qd[0][3:] = np.array([opt['vx'], 0, 0], dtype=np.float32)
         steps = len(m['com'])
         py = []
         for k in range(steps):
@@ -1003,6 +1017,11 @@ def fsrag(a):
                f"{m['rest_v_cm']:.4f} ({m['rest_max_cm']:.3f}) | {ms:.3f} | {diff:.2f} | {spen:.1f} |")
         out.append(row)
         print(row, flush=True)
+        if opt.get('vx'):
+            slide = (f"|   slide ({opt['vx']} m/s): game {eng[-1, 0] - eng[0, 0]:.2f} m, Python {py[-1, 0] - py[0, 0]:.2f} m"
+                     f" (pelvis, along x) ||||||||")
+            out.append(slide)
+            print(slide, flush=True)
     text = chr(10).join(out)
     print(text)
     with open(HISTORY, 'a', encoding='utf8') as f:

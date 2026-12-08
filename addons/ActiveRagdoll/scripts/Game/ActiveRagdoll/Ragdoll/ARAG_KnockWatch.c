@@ -15,10 +15,12 @@ class ARAG_KnockWatch
 	static const float IGNORE_AFTER = 6.0;
 
 	protected static ref array<IEntity> s_aChars;
+	protected static ref array<IEntity> s_aWasRag;	//!< the game's ragdoll was on last tick (for the verbose log)
 	protected static ref array<IEntity> s_aIgnore;
 	protected static ref array<float> s_aIgnoreUntil;
 	protected static BaseWorld s_World;
 	protected static bool s_bTicking;
+	protected static Game s_Game;		//!< the game instance the tick is scheduled in
 
 	static void Add(IEntity character)
 	{
@@ -26,15 +28,25 @@ class ARAG_KnockWatch
 			return;
 		BaseWorld w = character.GetWorld();
 		ARAG_Mod.Started(w);	// the first character of a new world starts the mod (every mission)
-		if (!s_aChars || s_World != w)
+		if (!s_aChars || s_World != w || s_Game != GetGame())
 		{
 			s_aChars = {};
 			s_aIgnore = {};
+			s_aWasRag = {};
 			s_aIgnoreUntil = {};
 			s_World = w;
+			// a NEW world or game (Workbench "Reload Game" makes a new game: the old call queue went with it, but
+			// statics stay): the tick must be scheduled again, or nothing is watched or presampled any more
+			if (s_Game == GetGame())
+				GetGame().GetCallqueue().Remove(Tick);
+			s_Game = GetGame();
+			s_bTicking = false;
 		}
 		if (!s_aChars.Contains(character))
+		{
 			s_aChars.Insert(character);
+			ARAG_Log.V(string.Format("[ActiveRagdoll][knock] watching %1 (%2 characters)", character, s_aChars.Count()), LogLevel.NORMAL);
+		}
 		if (!s_bTicking)
 		{
 			s_bTicking = true;
@@ -94,8 +106,33 @@ class ARAG_KnockWatch
 				ARAG_HitDebug.Draw(ch);
 			if (!s_bEnabled)
 				continue;
+			// the game's ragdoll on him: the animation's state OR the physics' (an impact ragdoll - a hard landing,
+			// a fall at speed - may show in one before the other)
 			CharacterAnimationComponent ca = CharacterAnimationComponent.Cast(ch.FindComponent(CharacterAnimationComponent));
-			if (!ca || !ca.IsRagdollActive())
+			bool animRag = ca && ca.IsRagdollActive();
+			bool physRag = false;
+			CharacterEntity ce = CharacterEntity.Cast(ch);
+			if (ce && ce.GetCharacterPhysicsComponent())
+				physRag = ce.GetCharacterPhysicsComponent().IsRagdollEnabled();
+			bool gameRag = animRag || physRag;
+			bool was = s_aWasRag.Contains(ch);
+			if (gameRag != was)
+			{
+				if (gameRag)
+					s_aWasRag.Insert(ch);
+				else
+					s_aWasRag.RemoveItem(ch);
+				SCR_ChimeraCharacter sl = SCR_ChimeraCharacter.Cast(ch);
+				string ls = "?";
+				bool unc = false;
+				if (sl && sl.GetCharacterController())
+				{
+					ls = typename.EnumToString(ECharacterLifeState, sl.GetCharacterController().GetLifeState());
+					unc = sl.GetCharacterController().IsUnconscious();
+				}
+				ARAG_Log.V(string.Format("[ActiveRagdoll][knock] %1: game ragdoll %2 (animation %3, physics %4) | life %5, unconscious %6, ours %7, ignored %8", ch, gameRag, animRag, physRag, ls, unc, ARAG_RagdollEntity.FindFor(ch) != null, Ignored(ch)), LogLevel.WARNING);
+			}
+			if (!gameRag)
 				continue;
 			SCR_ChimeraCharacter sc = SCR_ChimeraCharacter.Cast(ch);
 			if (!sc || !sc.GetCharacterController() || sc.GetCharacterController().GetLifeState() != ECharacterLifeState.ALIVE)

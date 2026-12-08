@@ -12,7 +12,7 @@ class ARAG_BoneTrack
 {
 	IEntity m_Char;
 	ref array<int> m_aIdx = {};			//!< bone indices (BONES order), looked up once
-	ref array<vector> m_aHist = {};		//!< WIN rings of bone positions (world)
+	ref array<vector> m_aHist = {};		//!< RING rings of bone positions (world)
 	ref array<float> m_aT = {};			//!< their times (s)
 	int m_iN;							//!< samples stored so far
 	float m_fUntil;						//!< hit: sampled until then whatever the distance
@@ -22,6 +22,10 @@ class ARAG_BoneTrack
 class ARAG_BoneSampler
 {
 	static const int WIN = 4;				//!< samples a velocity is measured over (one frame's difference jumps)
+	static const int RING = 14;				//!< samples kept (~0.2 s): enough to look back past an impact
+	static const float IMPACT_DECEL = 30;	//!< m/s^2 (3 g): his speed falling faster than this = an impact the game resolved
+	static const float IMPACT_DV = 2;		//!< m/s: ...by at least this much
+	static const float IMPACT_LOOK = 0.25;	//!< s: how far back the speed before an impact is looked for
 	static const float MAX_AGE = 0.15;		//!< s: the newest sample before the take-over must be this fresh
 	static const float HIT_WATCH = 3.0;		//!< s a hit character is sampled for
 	static float s_fNearM = 40;			//!< m: characters this close to us are presampled
@@ -108,7 +112,9 @@ class ARAG_BoneSampler
 		array<IEntity> drop = {};
 		foreach (IEntity k2, ARAG_BoneTrack t : s_mTracks)
 		{
-			if (!k2 || (!t.m_bSeen && now > t.m_fUntil) || !Alive(k2) || ARAG_RagdollEntity.FindFor(k2))
+			// a take-over in progress keeps being sampled (dead or not) until his animation is frozen
+			bool pending = k2 && ARAG_RagdollEntity.IsPendingFor(k2);
+			if (!k2 || (!pending && ((!t.m_bSeen && now > t.m_fUntil) || !Alive(k2) || ARAG_RagdollEntity.FindFor(k2))))
 			{
 				drop.Insert(k2);
 				continue;
@@ -140,10 +146,10 @@ class ARAG_BoneSampler
 			foreach (string b : BONES)
 				t.m_aIdx.Insert(a.GetBoneIndex(b));
 			t.m_aHist.Clear();
-			for (int h = 0; h < n * WIN; h++)
+			for (int h = 0; h < n * RING; h++)
 				t.m_aHist.Insert(vector.Zero);
 			t.m_aT.Clear();
-			for (int w = 0; w < WIN; w++)
+			for (int w = 0; w < RING; w++)
 				t.m_aT.Insert(0);
 			t.m_iN = 0;
 		}
@@ -151,7 +157,7 @@ class ARAG_BoneSampler
 		ch.GetWorldTransform(m);
 		array<vector> pos = {};
 		float moved = 0;
-		int last = (t.m_iN - 1) % WIN;
+		int last = (t.m_iN - 1) % RING;
 		vector bm[4];
 		for (int k = 0; k < n; k++)
 		{
@@ -167,7 +173,7 @@ class ARAG_BoneSampler
 		}
 		if (t.m_iN > 0 && (moved < 1e-10 || now <= t.m_aT[last]))
 			return;
-		int slot = t.m_iN % WIN;
+		int slot = t.m_iN % RING;
 		for (int k2 = 0; k2 < n; k2++)
 			t.m_aHist[slot * n + k2] = pos[k2];
 		t.m_aT[slot] = now;
@@ -177,9 +183,26 @@ class ARAG_BoneSampler
 	//! AT THE TAKE-OVER (before his animation is frozen): his current pose as the last sample, then each named
 	//! bone's position (now) and velocity (world, over the last WIN samples). span = the time measured over.
 	//! False when there is no fresh history - he keeps his overall velocity.
+	static string s_sLastImpact;	//!< the last Take's impact note ("" = none) - for the take-over log
+
+	//! a bone's speed over the WIN samples ending at sample number endN (0 if the history does not reach)
+	protected static float WindowSpeed(ARAG_BoneTrack t, int endN, int k, int n)
+	{
+		int firstN = Math.Max(endN - WIN + 1, Math.Max(0, t.m_iN - RING));
+		if (firstN >= endN || k < 0)
+			return 0;
+		int a = firstN % RING;
+		int b = endN % RING;
+		float dt = t.m_aT[b] - t.m_aT[a];
+		if (dt <= 1e-4)
+			return 0;
+		return vector.Distance(t.m_aHist[b * n + k], t.m_aHist[a * n + k]) / dt;
+	}
+
 	static bool Take(IEntity ch, array<string> names, notnull array<vector> pos, notnull array<vector> vel, out float span)
 	{
 		span = 0;
+		s_sLastImpact = "";
 		if (!s_mTracks || !ch)
 			return false;
 		ARAG_BoneTrack t = s_mTracks.Get(ch);
@@ -187,17 +210,46 @@ class ARAG_BoneSampler
 			return false;
 		float now = ARAG_Hits.Now();
 		int n = BONES.Count();
-		int prev = (t.m_iN - 1) % WIN;
+		int prev = (t.m_iN - 1) % RING;
 		if (now - t.m_aT[prev] > MAX_AGE)
 			return false;		// his history is too old to be his motion now
 		Sample(t, now);
 		if (t.m_iN < 2)
 			return false;
-		int newest = (t.m_iN - 1) % WIN;
-		int oldest = 0;
-		if (t.m_iN > WIN)
-			oldest = t.m_iN % WIN;
-		span = t.m_aT[newest] - t.m_aT[oldest];
+		int newest = (t.m_iN - 1) % RING;
+		int hips = BONES.Find("Hips");
+		// the velocity window: the last WIN samples...
+		int endN = t.m_iN - 1;		// sample numbers (not ring slots)
+		int lastN = endN;
+		float vNow = WindowSpeed(t, endN, hips, n);
+		// ...unless an IMPACT the game already resolved is in the recent history (his controller landed / hit and
+		// stopped dead before the damage killed him): then the window before it, and our solver does the impact
+		int bestN = -1;
+		float bestV = vNow;
+		for (int j = endN - 1; j >= 1 && j > t.m_iN - RING + WIN - 1; j--)
+		{
+			if (t.m_aT[newest] - t.m_aT[j % RING] > IMPACT_LOOK)
+				break;
+			float vj = WindowSpeed(t, j, hips, n);
+			if (vj > bestV)
+			{
+				bestV = vj;
+				bestN = j;
+			}
+		}
+		if (bestN >= 0)
+		{
+			float dtI = Math.Max(t.m_aT[newest] - t.m_aT[bestN % RING], 1e-3);
+			if (bestV - vNow > IMPACT_DV && (bestV - vNow) / dtI > IMPACT_DECEL)
+			{
+				lastN = bestN;
+				s_sLastImpact = string.Format("impact before the take-over: %1 m/s -> %2 m/s in %3 s - starts at the speed before it", bestV, vNow, dtI);
+			}
+		}
+		int lastSlot = lastN % RING;
+		int firstN = Math.Max(lastN - WIN + 1, Math.Max(0, t.m_iN - RING));
+		int oldest = firstN % RING;
+		span = t.m_aT[lastSlot] - t.m_aT[oldest];
 		if (span <= 1e-4)
 			return false;
 		pos.Clear();
@@ -212,7 +264,7 @@ class ARAG_BoneSampler
 				continue;
 			}
 			pos.Insert(t.m_aHist[newest * n + k]);
-			vel.Insert((t.m_aHist[newest * n + k] - t.m_aHist[oldest * n + k]) / span);
+			vel.Insert((t.m_aHist[lastSlot * n + k] - t.m_aHist[oldest * n + k]) / span);
 		}
 		s_mTracks.Remove(ch);	// his: done (he is ours from now)
 		return true;

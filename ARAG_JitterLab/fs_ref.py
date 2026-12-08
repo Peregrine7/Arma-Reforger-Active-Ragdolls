@@ -197,8 +197,17 @@ def build_20body(dt=np.float32, foot_mass=1.1, scale_upper=1.0):
 class Sim:
     def __init__(self, links, dt=np.float32, h=1 / 60, k_n=2e5, c_n=3000.0, k_t=1e5, c_t=2000.0, mu=1.0, skin=0.003,
                  ground_y=0.0, base_kd=2.0, lim_kp=1500.0, lim_kd=60.0, lim_band=0.0, lin_damp=0.05, ang_damp=0.85,
-                 joint_damp=True, self_k=50000.0, self_c=600.0, lim_soft=None, lim_bandw=None):
+                 joint_damp=True, self_k=50000.0, self_c=600.0, lim_soft=None, lim_bandw=None, coulomb='lagged'):
         import fs_joints
+        # FRICTION LAW. 'lagged' (the old one, training until now): a slipping contact's drag is sized from the
+        # normal force of the step before (first touch: the predicted spring force) - after impacts several times
+        # mu x the real one (BUGS.md). 'exact': the friction is -mu s^ x the normal force of THIS solve, implicit in
+        # the same solve (a non-symmetric contact 'mass' mn (n - mu s^) n^T); a slipping contact that ends up
+        # pulling gets no friction, one whose slide the friction would reverse within the step sticks (a re-solve
+        # of that step, rare). The game's ARAG_FsRagdoll since 2026-12-08.
+        self.coulomb = coulomb
+        self.nofric, self.stick_now, self.slip_now = set(), set(), {}
+        self.coulomb_redos = 0
         self.lim_soft = float(fs_joints.K_SOFT if lim_soft is None else lim_soft)
         self.lim_bandw = float(np.radians(fs_joints.BAND_DEG) if lim_bandw is None else lim_bandw)
         self.self_k, self.self_c = dt(self_k), dt(self_c)
@@ -276,8 +285,34 @@ class Sim:
         S[:3, 0] = np.asarray(l.axis, dtype=dt)
         return S
 
+    COULOMB_PASSES = 4
+
     def step(self):
+        if self.coulomb != 'exact':
+            return self._step()
+        import copy
+        self.nofric, self.stick_now, self.slip_now = set(), set(), {}
+        for k in range(self.COULOMB_PASSES):
+            trial = copy.deepcopy(self)
+            trial.new_nofric, trial.new_stick, trial.new_slip = set(), set(), {}
+            trial._step()
+            if not (trial.new_nofric or trial.new_stick or trial.new_slip) or k == self.COULOMB_PASSES - 1:
+                break
+            self.nofric |= trial.new_nofric
+            self.stick_now |= trial.new_stick
+            for key, sd in trial.new_slip.items():
+                self.slip_now[key] = sd
+                self.stick_now.discard(key)
+            self.coulomb_redos += 1
+        trial.coulomb_redos = self.coulomb_redos
+        trial.nofric, trial.stick_now, trial.slip_now = set(), set(), {}
+        self.__dict__.update(trial.__dict__)
+
+    def _step(self):
         L, dt, h = self.L, self.dt, self.h
+        exact = self.coulomb == 'exact'
+        slipx = {}                # exact slipping contacts this solve: key -> (slide direction, slide speed)
+        stickx = {}               # exact sticking contacts this solve
         n = len(L)
         R = [None] * n
         P = [None] * n
@@ -328,7 +363,8 @@ class Sim:
                 pw = P[i] + R[i] @ rc
                 d = self.ground - (pw[1] - dt(rad))          # penetration of OUR plane (> 0 = in)
                 key = (i, ci)
-                if d <= 0:
+                if d <= 0 or (exact and key in self.nofric):
+                    # (exact: released - its solved normal force pulled; the ground only pushes)
                     self.anchor.pop(key, None)
                     self.slip.pop(key, None)
                     continue
@@ -348,23 +384,44 @@ class Sim:
                     self.anchor[key] = np.array([pw[0], 0, pw[2]], dtype=dt)
                     self.slip[key] = vtn > V_STICK              # landing with a sideways speed: slips
                     self.fns[key] = max(float(Fn0), 0.0)
-                if self.slip[key] and vtn < V_STICK:
+                held = exact and key in self.stick_now
+                if held and self.slip[key]:
+                    self.slip[key] = False                      # the friction would reverse its slide: sticks here
+                    self.anchor[key] = np.array([pw[0], 0, pw[2]], dtype=dt)
+                if exact and key in self.slip_now:
+                    self.slip[key] = True                       # held more than mu x its normal force: slips now
+                if self.slip[key] and vtn < V_STICK and not (exact and key in self.slip_now):
                     self.slip[key] = False                      # slowed down: sticks again, here
                     self.anchor[key] = np.array([pw[0], 0, pw[2]], dtype=dt)
                 if not self.slip[key]:
                     s = pw - self.anchor[key]
                     s[1] = 0
                     Ft0 = -self.k_t * (s + h * vt) - self.c_t * vt
-                    if vtn > V_STICK and np.linalg.norm(Ft0) > self.mu * self.fns[key]:
+                    if vtn > V_STICK and np.linalg.norm(Ft0) > self.mu * self.fns[key] and not held:
                         self.slip[key] = True               # would hold more than Coulomb allows: slips now
-                if self.slip[key]:
-                    # Coulomb: drag mu x normal force at this slip speed, implicit (it eases off as it slows)
-                    cs = dt(self.mu * self.fns[key] / vtn)
-                    mt = h * cs
-                    Ft0 = -cs * vt
-                F0 = Ft0.copy()
-                F0[1] = Fn0
-                Kw = np.diag(np.array([mt, mn, mt], dtype=dt))
+                if self.slip[key] and exact:
+                    # EXACT Coulomb: F = (n - mu s^) Fn, Fn = Fn0 - mn n.a - the friction follows this solve's
+                    # normal force (no friction on a contact found pulling)
+                    sh = self.slip_now.get(key) if vtn < 1e-4 or key in self.slip_now else None
+                    if sh is None:
+                        sh = (vt / vtn).astype(dt)
+                    sh = np.asarray(sh, dtype=dt)
+                    muk = self.mu
+                    tdir = (np.array([0, 1, 0], dtype=dt) - muk * sh).astype(dt)
+                    F0 = (tdir * Fn0).astype(dt)
+                    Kw = (mn * np.outer(tdir, np.array([0, 1, 0], dtype=dt))).astype(dt)
+                    slipx[key] = (sh, vtn)
+                else:
+                    if exact:
+                        stickx[key] = vtn
+                    if self.slip[key]:
+                        # Coulomb: drag mu x normal force at this slip speed, implicit (it eases off as it slows)
+                        cs = dt(self.mu * self.fns[key] / vtn)
+                        mt = h * cs
+                        Ft0 = -cs * vt
+                    F0 = Ft0.copy()
+                    F0[1] = Fn0
+                    Kw = np.diag(np.array([mt, mn, mt], dtype=dt))
                 # the fake +g base acceleration (gravity trick) shifts every acceleration: undo it here
                 F0 = F0 + Kw @ gup
                 Kl = R[i].T @ Kw @ R[i]
@@ -412,12 +469,14 @@ class Sim:
                 pA[i] = pA[i] - np.concatenate([np.cross(rc, fl), fl])
         # pass 2
         U = [None] * n
+        W = [None] * n            # S^T IA (= U^T while every contact 'mass' is symmetric)
         Dinv = [None] * n
         u = [None] * n
         for i in range(n - 1, -1, -1):
             l = L[i]
             S = Ss[i]
             U[i] = IA[i] @ S
+            W[i] = S.T @ IA[i]
             D = S.T @ U[i]
             tau = np.zeros(S.shape[1], dtype=dt)
             kpv = getattr(l, 'kpv', None)
@@ -478,7 +537,7 @@ class Sim:
             Dinv[i] = np.linalg.inv(D).astype(dt)
             u[i] = tau - S.T @ pA[i]
             if l.parent >= 0:
-                Ia = IA[i] - U[i] @ Dinv[i] @ U[i].T
+                Ia = IA[i] - U[i] @ Dinv[i] @ W[i]
                 pa = pA[i] + Ia @ c[i] + U[i] @ (Dinv[i] @ u[i])
                 IA[l.parent] = IA[l.parent] + X[i].T @ Ia @ X[i]
                 pA[l.parent] = pA[l.parent] + X[i].T @ pa
@@ -488,17 +547,47 @@ class Sim:
         qdd = [None] * n
         for i, l in enumerate(L):
             ap = X[i] @ (a0 if l.parent < 0 else a[l.parent]) + c[i]
-            qdd[i] = Dinv[i] @ (u[i] - U[i].T @ ap)
+            qdd[i] = Dinv[i] @ (u[i] - W[i] @ ap)
             a[i] = ap + Ss[i] @ qdd[i]
         # contact forces as solved (for friction caps, logging)
         Fsum = np.zeros(3, dtype=dt)
         self.link_fn = {}
+        self.contact_F = {}       # (link, contact index) -> solved contact force (world), for logging
+        if exact:
+            for (i, ci, rc, Kw, F0) in contacts:
+                key = (i, ci)
+                if key not in slipx:
+                    continue
+                aw = R[i] @ (a[i][3:] + np.cross(a[i][:3], rc)) - gup      # true point acceleration (world)
+                Fc = F0 - Kw @ (aw + gup)
+                sh, vtn = slipx[key]
+                at = aw.copy()
+                at[1] = 0
+                if Fc[1] < 0 and key not in self.nofric:
+                    self.new_nofric.add(key)
+                elif vtn + h * float(np.dot(at, sh)) < 0 and key not in self.stick_now:
+                    self.new_stick.add(key)
+            for (i, ci, rc, Kw, F0) in contacts:
+                key = (i, ci)
+                if key not in stickx or key in self.slip_now:
+                    continue
+                aw = R[i] @ (a[i][3:] + np.cross(a[i][:3], rc))
+                Fc = F0 - Kw @ aw
+                ftv = Fc.copy()
+                ftv[1] = 0
+                ftn = float(np.linalg.norm(ftv))
+                if Fc[1] < 0 and key not in self.nofric:
+                    self.new_nofric.add(key)        # pulling: released
+                elif Fc[1] > 0 and ftn > float(self.mu) * float(Fc[1]) * 1.02 + 1:
+                    # a stick holding more than mu x its normal force: slips in this step, against that force
+                    self.new_slip[key] = (-ftv / ftn).astype(dt)
         for (i, ci, rc, Kw, F0) in contacts:
             al = a[i][3:] + np.cross(a[i][:3], rc)            # fake-frame point accel, link coords
             aw = R[i] @ al
             F = F0 - Kw @ aw
             Fsum += F
             self.link_fn[i] = self.link_fn.get(i, 0.0) + float(F[1])
+            self.contact_F[(i, ci)] = F
             key = (i, ci)
             fn = F[1]
             if fn <= 0:

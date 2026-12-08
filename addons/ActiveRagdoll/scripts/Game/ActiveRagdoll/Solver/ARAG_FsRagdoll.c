@@ -10,7 +10,7 @@
 //! sphere: an anchored tangential spring while it sticks, an implicit drag of mu x the normal force while it slips.
 //!
 //! Maths on native vectors: spatial vectors as (angular, linear) pairs, 3x3 matrices as three ROW vectors,
-//! spatial inertias as blocks [[A, B], [B^T, C]], transforms as (E, r): E rotates parent coords into child coords,
+//! spatial inertias as blocks [[A, B], [D, C]] (D = B^T but under an exact slipping contact), transforms as (E, r): E rotates parent coords into child coords,
 //! r = the child's origin in parent coords. World: y up, x right, z forward; every link frame is world-aligned
 //! in the rest pose, origin at its joint.
 //------------------------------------------------------------------------------------------------
@@ -55,6 +55,12 @@ class ARAG_FsLink
 	ref array<bool> m_aHas = {};
 	ref array<bool> m_aSlip = {};		//!< friction: slipping (Coulomb drag, no anchor spring)
 	ref array<float> m_aFns = {};		//!< friction: last solved normal force (N)
+	ref array<int> m_aGd = {};			//!< EXACT Coulomb, this step's re-solve guards: 1 released (it pulled), 2 sticks, 4 slips along m_aGdDir
+	ref array<vector> m_aGdDir = {};
+	ref array<vector> m_aSvAnchor = {};	//!< contact state at the start of the step (a re-solve starts from it again)
+	ref array<bool> m_aSvHas = {};
+	ref array<bool> m_aSvSlip = {};
+	ref array<float> m_aSvFns = {};
 	vector m_vBc;			//!< bounding sphere of its contact spheres (link coords) - self-collision broadphase
 	// WORLD OBJECTS (ARAG_FsWorld fills these once a frame): per contact sphere, a contact plane against an
 	// entity (walls, floors, vehicles, props) - a point on its surface, its normal and its velocity (moving objects)
@@ -67,6 +73,13 @@ class ARAG_FsLink
 	ref array<bool> m_aWSlip = {};
 	ref array<float> m_aWFns = {};
 	ref array<vector> m_aWJ = {};		//!< impulse we put on the object this frame (world, N s) - handed back to it
+	ref array<int> m_aWGd = {};
+	ref array<vector> m_aWGdDir = {};
+	ref array<vector> m_aSvWq = {};
+	ref array<vector> m_aSvWAnc = {};
+	ref array<bool> m_aSvWHas = {};
+	ref array<bool> m_aSvWSlip = {};
+	ref array<float> m_aSvWFns = {};
 	// EXTERNAL forces (world): persistent (water, re-set every frame) and one-step (hits: impulse / h)
 	vector m_vExtF;			//!< at the centre of mass
 	vector m_vImpF;
@@ -93,12 +106,15 @@ class ARAG_FsLink
 	vector m_A[3];
 	vector m_B[3];
 	vector m_C[3];
+	vector m_D[3];			//!< lower-left block: B^T, except where an exact slipping contact makes IA non-symmetric
 	vector m_vPn;
 	vector m_vPf;
 	vector m_Di[3];			//!< ball: D^-1
 	float m_fDi;			//!< hinge: 1 / D
 	vector m_vUw;			//!< hinge: U = IA S
 	vector m_vUl;
+	vector m_vWw;			//!< hinge: W = S^T IA (= U^T while IA is symmetric)
+	vector m_vWl;
 	vector m_vUu;			//!< ball: u (3); hinge: [u, 0, 0]
 	vector m_vAw;
 	vector m_vAl;
@@ -117,6 +133,10 @@ class ARAG_FsContact
 	vector m_vF0;
 	vector m_vN;
 	bool m_bWorld;		//!< against a world object (its own anchor / impulse arrays)
+	bool m_bEx;			//!< EXACT slipping contact: F = F0 - m_vT mn (n.a), m_vT = n - mu s^
+	vector m_vT;
+	vector m_vSh;		//!< its slide direction (world)
+	float m_fVtn;		//!< its slide speed
 }
 
 class ARAG_FsRagdoll
@@ -132,6 +152,32 @@ class ARAG_FsRagdoll
 	float m_fKt = 100000;
 	float m_fCt = 2000;
 	float m_fMu = 1;
+	//! FRICTION LAW (fs_ref coulomb='exact'): a slipping contact's friction is -mu s^ x the normal force of THIS
+	//! solve (implicit in it: a non-symmetric contact 'mass' mn (n - mu s^) n^T), so it never passes Coulomb.
+	//! Off = the old lagged law (the drag sized from the normal force of the step before: several times Coulomb
+	//! after impacts and sinks - BUGS.md). Guards, each a re-solve of the step (at most COULOMB_PASSES solves): a
+	//! contact found pulling is released (the ground only pushes); a slide its friction would reverse sticks; a
+	//! stick holding more than mu x its normal force slips against that force.
+	bool m_bExactCoulomb = true;
+	static const int COULOMB_PASSES = 4;
+	int m_iCoulombRedos;	//!< re-solves so far (diagnostics)
+	// CONTACT TRACE (diagnostics, last step): ground / world contacts, their normal and friction totals, slipping
+	// exact contacts, and the worst friction / normal ratio of one contact since ResetTrace
+	int m_iTrG;
+	int m_iTrGSlip;
+	float m_fTrGN;
+	float m_fTrGT;
+	int m_iTrW;
+	int m_iTrWSlip;
+	float m_fTrWN;
+	float m_fTrWT;
+	float m_fTrRatio;
+	string m_sTrWorst;
+	void ResetTrace()
+	{
+		m_fTrRatio = 0;
+		m_sTrWorst = "";
+	}
 	float m_fGround;		//!< OUR contact plane (local y): the real ground + skin (flat mode)
 	bool m_bTerrain;		//!< follow the TERRAIN under each sphere (height + slope) instead of the flat plane
 	bool m_bFlat;			//!< the training's ground: a flat plane at local y 0 (contacts at m_fGround, the net's height above 0) - the eval replay
@@ -502,6 +548,8 @@ class ARAG_FsRagdoll
 		l.m_aHas.Insert(false);
 		l.m_aSlip.Insert(false);
 		l.m_aFns.Insert(0);
+		l.m_aGd.Insert(0);
+		l.m_aGdDir.Insert(vector.Zero);
 	}
 
 	//! a stop x rad into its soft band (the limit at x = band): torque magnitude and stiffness (fs_joints.soft_stop)
@@ -959,6 +1007,8 @@ class ARAG_FsRagdoll
 			l.m_aWSlip.Insert(false);
 			l.m_aWFns.Insert(0);
 			l.m_aWJ.Insert(vector.Zero);
+			l.m_aWGd.Insert(0);
+			l.m_aWGdDir.Insert(vector.Zero);
 		}
 	}
 
@@ -1276,6 +1326,27 @@ class ARAG_FsRagdoll
 	}
 
 	//! a point contact on l (implicit): 'mass' mn along the world normal nW at rc, explicit world force f0
+	//! a point 'mass' K (link coords, F = -K a_point) at rc into the articulated inertia: [[-rx K rx, rx K], [-K rx, K]]
+	//! (K need not be symmetric: an exact slipping contact's is not)
+	protected static void AddK(ARAG_FsLink l, vector rc, vector K[3])
+	{
+		vector rx[3];
+		Skew(rc, rx);
+		vector rk[3];
+		Mul(rx, K, rk);
+		vector rkr[3];
+		Mul(rk, rx, rkr);
+		vector kr[3];
+		Mul(K, rx, kr);
+		for (int r = 0; r < 3; r++)
+		{
+			l.m_A[r] = l.m_A[r] - rkr[r];
+			l.m_B[r] = l.m_B[r] + rk[r];
+			l.m_D[r] = l.m_D[r] - kr[r];
+			l.m_C[r] = l.m_C[r] + K[r];
+		}
+	}
+
 	protected void AddPoint(ARAG_FsLink l, vector rc, vector nW, float mn, vector f0)
 	{
 		vector nL = MtV(l.m_R, nW);
@@ -1283,18 +1354,7 @@ class ARAG_FsRagdoll
 		K[0] = nL * (mn * nL[0]);
 		K[1] = nL * (mn * nL[1]);
 		K[2] = nL * (mn * nL[2]);
-		vector rx[3];
-		Skew(rc, rx);
-		vector rk[3];
-		Mul(rx, K, rk);
-		vector rkr[3];
-		Mul(rk, rx, rkr);
-		for (int r = 0; r < 3; r++)
-		{
-			l.m_A[r] = l.m_A[r] - rkr[r];
-			l.m_B[r] = l.m_B[r] + rk[r];
-			l.m_C[r] = l.m_C[r] + K[r];
-		}
+		AddK(l, rc, K);
 		vector fl = MtV(l.m_R, f0);
 		l.m_vPn = l.m_vPn - Cr(rc, fl);
 		l.m_vPf = l.m_vPf - fl;
@@ -1390,6 +1450,149 @@ class ARAG_FsRagdoll
 	// -- one step ---------------------------------------------------------------------------------------
 	void Step()
 	{
+		bool exact = m_bExactCoulomb && m_fMu > 0;
+		if (exact)
+			SaveContacts();
+		for (int pass = 0; pass < COULOMB_PASSES; pass++)
+		{
+			if (pass > 0)
+				RestoreContacts();
+			Solve(exact);
+			if (!exact || pass == COULOMB_PASSES - 1)
+				break;
+			if (CoulombGuards() == 0)
+				break;
+			m_iCoulombRedos++;
+		}
+		foreach (ARAG_FsLink li : m_aL)
+		{
+			// one step only (a hit)
+			li.m_vImpF = vector.Zero;
+			li.m_vImpT = vector.Zero;
+		}
+		Finish();
+	}
+
+	//! contact state at the start of the step; the guards cleared
+	protected void SaveContacts()
+	{
+		foreach (ARAG_FsLink l : m_aL)
+		{
+			int nc = l.m_aCp.Count();
+			if (nc == 0)
+				continue;
+			l.m_aSvAnchor.Copy(l.m_aAnchor);
+			l.m_aSvHas.Copy(l.m_aHas);
+			l.m_aSvSlip.Copy(l.m_aSlip);
+			l.m_aSvFns.Copy(l.m_aFns);
+			for (int c = 0; c < nc; c++)
+				l.m_aGd[c] = 0;
+			int nw = l.m_aWOn.Count();
+			if (nw == 0)
+				continue;
+			l.m_aSvWq.Copy(l.m_aWq);
+			l.m_aSvWAnc.Copy(l.m_aWAnc);
+			l.m_aSvWHas.Copy(l.m_aWHas);
+			l.m_aSvWSlip.Copy(l.m_aWSlip);
+			l.m_aSvWFns.Copy(l.m_aWFns);
+			for (int w = 0; w < nw; w++)
+				l.m_aWGd[w] = 0;
+		}
+	}
+
+	protected void RestoreContacts()
+	{
+		foreach (ARAG_FsLink l : m_aL)
+		{
+			if (l.m_aCp.Count() == 0)
+				continue;
+			l.m_aAnchor.Copy(l.m_aSvAnchor);
+			l.m_aHas.Copy(l.m_aSvHas);
+			l.m_aSlip.Copy(l.m_aSvSlip);
+			l.m_aFns.Copy(l.m_aSvFns);
+			if (l.m_aWOn.Count() == 0)
+				continue;
+			l.m_aWq.Copy(l.m_aSvWq);
+			l.m_aWAnc.Copy(l.m_aSvWAnc);
+			l.m_aWHas.Copy(l.m_aSvWHas);
+			l.m_aWSlip.Copy(l.m_aSvWSlip);
+			l.m_aWFns.Copy(l.m_aSvWFns);
+		}
+	}
+
+	//! EXACT Coulomb, after a solve: new guards (fs_ref Sim.step). Returns how many changed (0 = the solve stands).
+	protected int CoulombGuards()
+	{
+		float h = m_fH;
+		int changed = 0;
+		vector gup = Vector(0, G, 0);
+		foreach (ARAG_FsContact cn : m_aCon)
+		{
+			ARAG_FsLink lc = m_aL[cn.m_iLink];
+			int si = cn.m_iSphere;
+			int gd = lc.m_aGd[si];
+			if (cn.m_bWorld)
+				gd = lc.m_aWGd[si];
+			// the point's acceleration as solved (fake frame: + g)
+			vector aw = MV(lc.m_R, lc.m_vAl + Cr(lc.m_vAw, cn.m_vRc));
+			vector nn = cn.m_vN;
+			if (cn.m_bEx)
+			{
+				vector Fc = cn.m_vF0 - cn.m_vT * (cn.m_fMn * vector.Dot(nn, aw));
+				vector at = aw - gup;
+				at = at - nn * vector.Dot(at, nn);
+				if (vector.Dot(Fc, nn) < 0 && (gd & 1) == 0)
+					gd = gd | 1;		// pulling: released
+				else if (cn.m_fVtn + h * vector.Dot(at, cn.m_vSh) < 0 && (gd & 2) == 0)
+					gd = gd | 2;		// its friction would reverse the slide: sticks
+				else
+					continue;
+			}
+			else
+			{
+				if ((gd & 4) != 0)
+					continue;
+				vector F = cn.m_vF0 - aw * cn.m_fMt - nn * ((cn.m_fMn - cn.m_fMt) * vector.Dot(nn, aw));
+				float fn = vector.Dot(F, nn);
+				vector ftv = F - nn * fn;
+				float ftn = ftv.Length();
+				if (fn < 0)
+				{
+					// pulling: released
+					if ((gd & 1) != 0)
+						continue;
+					gd = gd | 1;
+					if (cn.m_bWorld)
+						lc.m_aWGd[si] = gd;
+					else
+						lc.m_aGd[si] = gd;
+					changed++;
+					continue;
+				}
+				if (ftn <= m_fMu * fn * 1.02 + 1)
+					continue;
+				// a stick holding more than mu x its normal force: slips in this step, against that force
+				gd = gd | 4;
+				if ((gd & 2) != 0)
+					gd = gd - 2;
+				if (cn.m_bWorld)
+					lc.m_aWGdDir[si] = ftv * (-1 / ftn);
+				else
+					lc.m_aGdDir[si] = ftv * (-1 / ftn);
+			}
+			if (cn.m_bWorld)
+				lc.m_aWGd[si] = gd;
+			else
+				lc.m_aGd[si] = gd;
+			changed++;
+		}
+		return changed;
+	}
+
+	//! one solve of the step: kinematics, contacts, articulated inertias, accelerations (no state advanced but the
+	//! contacts' stick / slip bookkeeping, which a re-solve restores first)
+	protected void Solve(bool exact)
+	{
 		float h = m_fH;
 		int n = m_aL.Count();
 		m_aCon.Clear();
@@ -1440,6 +1643,7 @@ class ARAG_FsRagdoll
 			Copy3(l.m_I0, l.m_A);
 			Copy3(l.m_I1, l.m_B);
 			Copy3(l.m_I2, l.m_C);
+			Transpose(l.m_I1, l.m_D);
 			// pA = v x* (I v)
 			vector ivn = MV(l.m_I0, l.m_vVw) + MV(l.m_I1, l.m_vVl);
 			vector ivf = MtV(l.m_I1, l.m_vVw) + MV(l.m_I2, l.m_vVl);
@@ -1461,6 +1665,9 @@ class ARAG_FsRagdoll
 				l.m_B[0] = l.m_B[0] + rxc[0] * kc;
 				l.m_B[1] = l.m_B[1] + rxc[1] * kc;
 				l.m_B[2] = l.m_B[2] + rxc[2] * kc;
+				l.m_D[0] = l.m_D[0] - rxc[0] * kc;
+				l.m_D[1] = l.m_D[1] - rxc[1] * kc;
+				l.m_D[2] = l.m_D[2] - rxc[2] * kc;
 				l.m_C[0] = l.m_C[0] + Vector(kc, 0, 0);
 				l.m_C[1] = l.m_C[1] + Vector(0, kc, 0);
 				l.m_C[2] = l.m_C[2] + Vector(0, 0, kc);
@@ -1488,8 +1695,6 @@ class ARAG_FsRagdoll
 				// one step only (a hit)
 				l.m_vPn = l.m_vPn - MtV(l.m_R, l.m_vImpT);
 				l.m_vPf = l.m_vPf - MtV(l.m_R, l.m_vImpF);
-				l.m_vImpF = vector.Zero;
-				l.m_vImpT = vector.Zero;
 			}
 			// GROUND CONTACT
 			int nc = l.m_aCp.Count();
@@ -1520,6 +1725,12 @@ class ARAG_FsRagdoll
 					l.m_aHas[ci] = false;
 					continue;
 				}
+				if (exact && (l.m_aGd[ci] & 1) != 0)
+				{
+					// released: its solved normal force pulled (the ground only pushes)
+					l.m_aHas[ci] = false;
+					continue;
+				}
 				d = Math.Min(d, DepenCap(m_fKn, m_fCn, h));
 				l.m_aNrm[ci] = gn;
 				vector vl = l.m_vVl + Cr(l.m_vVw, rc);
@@ -1538,7 +1749,19 @@ class ARAG_FsRagdoll
 					l.m_aSlip[ci] = vtn > V_STICK;
 					l.m_aFns[ci] = Math.Max(fn0, 0);
 				}
-				if (l.m_aSlip[ci] && vtn < V_STICK)
+				int gd = 0;
+				if (exact)
+					gd = l.m_aGd[ci];
+				bool held = (gd & 2) != 0;
+				if (held && l.m_aSlip[ci])
+				{
+					// the friction would reverse its slide: sticks here
+					l.m_aSlip[ci] = false;
+					l.m_aAnchor[ci] = pw;
+				}
+				if ((gd & 4) != 0)
+					l.m_aSlip[ci] = true;		// held more than mu x its normal force: slips now
+				if (l.m_aSlip[ci] && vtn < V_STICK && (gd & 4) == 0)
 				{
 					l.m_aSlip[ci] = false;
 					l.m_aAnchor[ci] = pw;
@@ -1551,43 +1774,53 @@ class ARAG_FsRagdoll
 					vector sv = sraw - gn * vector.Dot(sraw, gn);
 					ft0 = (sv + vt * h) * -m_fKt - vt * m_fCt;
 					// would hold more than Coulomb allows while moving: slips now
-					if (vtn > V_STICK && ft0.Length() > m_fMu * l.m_aFns[ci])
+					if (!held && vtn > V_STICK && ft0.Length() > m_fMu * l.m_aFns[ci])
 						l.m_aSlip[ci] = true;
 				}
-				if (l.m_aSlip[ci])
-				{
-					float cs = m_fMu * l.m_aFns[ci] / vtn;
-					mtc = h * cs;
-					ft0 = vt * -cs;
-				}
-				float dm = mn - mtc;
-				// + Kw * g_up: undo the fake +g base acceleration (the gravity trick); Kw = mt I + dm n n^T
-				vector f0 = gn * fn0 + ft0 + Vector(0, mtc * G, 0) + gn * (dm * gn[1] * G);
-				// implicit part: an anisotropic 'mass' K = mt I + dm n n^T at rc, into the articulated inertia
 				nL = MtV(l.m_R, gn);
 				vector K[3];
-				K[0] = Vector(mtc, 0, 0) + nL * (dm * nL[0]);
-				K[1] = Vector(0, mtc, 0) + nL * (dm * nL[1]);
-				K[2] = Vector(0, 0, mtc) + nL * (dm * nL[2]);
-				vector rx[3];
-				Skew(rc, rx);
-				vector rk[3];
-				Mul(rx, K, rk);
-				vector rkr[3];
-				Mul(rk, rx, rkr);
-				l.m_A[0] = l.m_A[0] - rkr[0];
-				l.m_A[1] = l.m_A[1] - rkr[1];
-				l.m_A[2] = l.m_A[2] - rkr[2];
-				l.m_B[0] = l.m_B[0] + rk[0];
-				l.m_B[1] = l.m_B[1] + rk[1];
-				l.m_B[2] = l.m_B[2] + rk[2];
-				l.m_C[0] = l.m_C[0] + K[0];
-				l.m_C[1] = l.m_C[1] + K[1];
-				l.m_C[2] = l.m_C[2] + K[2];
+				vector f0;
+				ARAG_FsContact con = new ARAG_FsContact();
+				if (l.m_aSlip[ci] && exact)
+				{
+					// EXACT Coulomb: F = (n - mu s^) Fn, Fn = fn0 - mn n.a of THIS solve (+ Kw g_up: the gravity trick)
+					vector sh;
+					if ((gd & 4) != 0)
+						sh = l.m_aGdDir[ci];
+					else
+						sh = vt / vtn;
+					vector td = gn - sh * m_fMu;
+					f0 = td * (fn0 + mn * gn[1] * G);
+					vector tL = MtV(l.m_R, td);
+					K[0] = nL * (mn * tL[0]);
+					K[1] = nL * (mn * tL[1]);
+					K[2] = nL * (mn * tL[2]);
+					mtc = 0;
+					con.m_bEx = true;
+					con.m_vT = td;
+					con.m_vSh = sh;
+					con.m_fVtn = vtn;
+				}
+				else
+				{
+					if (l.m_aSlip[ci])
+					{
+						float cs = m_fMu * l.m_aFns[ci] / vtn;
+						mtc = h * cs;
+						ft0 = vt * -cs;
+					}
+					float dm = mn - mtc;
+					// + Kw * g_up: undo the fake +g base acceleration (the gravity trick); Kw = mt I + dm n n^T
+					f0 = gn * fn0 + ft0 + Vector(0, mtc * G, 0) + gn * (dm * gn[1] * G);
+					// implicit part: an anisotropic 'mass' K = mt I + dm n n^T at rc, into the articulated inertia
+					K[0] = Vector(mtc, 0, 0) + nL * (dm * nL[0]);
+					K[1] = Vector(0, mtc, 0) + nL * (dm * nL[1]);
+					K[2] = Vector(0, 0, mtc) + nL * (dm * nL[2]);
+				}
+				AddK(l, rc, K);
 				vector fl = MtV(l.m_R, f0);
 				l.m_vPn = l.m_vPn - Cr(rc, fl);
 				l.m_vPf = l.m_vPf - fl;
-				ARAG_FsContact con = new ARAG_FsContact();
 				con.m_iLink = i;
 				con.m_iSphere = ci;
 				con.m_vRc = rc;
@@ -1612,7 +1845,7 @@ class ARAG_FsRagdoll
 					// the object's surface moves with it over the frame
 					l.m_aWq[wi] = l.m_aWq[wi] + wv * h;
 					float dw = l.m_aCr[wi] - vector.Dot(wn, pww - l.m_aWq[wi]);
-					if (dw <= 0)
+					if (dw <= 0 || (exact && (l.m_aWGd[wi] & 1) != 0))
 					{
 						l.m_aWHas[wi] = false;
 						continue;
@@ -1635,7 +1868,18 @@ class ARAG_FsRagdoll
 					}
 					else
 						l.m_aWAnc[wi] = l.m_aWAnc[wi] + wv * h;
-					if (l.m_aWSlip[wi] && vtnw < V_STICK)
+					int gdw = 0;
+					if (exact)
+						gdw = l.m_aWGd[wi];
+					bool heldw = (gdw & 2) != 0;
+					if (heldw && l.m_aWSlip[wi])
+					{
+						l.m_aWSlip[wi] = false;
+						l.m_aWAnc[wi] = pww;
+					}
+					if ((gdw & 4) != 0)
+						l.m_aWSlip[wi] = true;
+					if (l.m_aWSlip[wi] && vtnw < V_STICK && (gdw & 4) == 0)
 					{
 						l.m_aWSlip[wi] = false;
 						l.m_aWAnc[wi] = pww;
@@ -1647,38 +1891,51 @@ class ARAG_FsRagdoll
 						vector swr = pww - l.m_aWAnc[wi];
 						vector svw = swr - wn * vector.Dot(swr, wn);
 						ftw = (svw + vtw * h) * -(WORLD_K * m_fKt) - vtw * (WORLD_C * m_fCt);
-						if (vtnw > V_STICK && ftw.Length() > m_fMu * l.m_aWFns[wi])
+						if (!heldw && vtnw > V_STICK && ftw.Length() > m_fMu * l.m_aWFns[wi])
 							l.m_aWSlip[wi] = true;
 					}
-					if (l.m_aWSlip[wi])
-					{
-						float csw = m_fMu * l.m_aWFns[wi] / vtnw;
-						mtwc = h * csw;
-						ftw = vtw * -csw;
-					}
-					float dmw = mnw - mtwc;
-					vector f0w = wn * fnw + ftw + Vector(0, mtwc * G, 0) + wn * (dmw * wn[1] * G);
 					vector nLw = MtV(l.m_R, wn);
 					vector Kw[3];
-					Kw[0] = Vector(mtwc, 0, 0) + nLw * (dmw * nLw[0]);
-					Kw[1] = Vector(0, mtwc, 0) + nLw * (dmw * nLw[1]);
-					Kw[2] = Vector(0, 0, mtwc) + nLw * (dmw * nLw[2]);
-					vector rxw[3];
-					Skew(rcw, rxw);
-					vector rkw[3];
-					Mul(rxw, Kw, rkw);
-					vector rkrw[3];
-					Mul(rkw, rxw, rkrw);
-					for (int rw = 0; rw < 3; rw++)
+					vector f0w;
+					ARAG_FsContact cw = new ARAG_FsContact();
+					if (l.m_aWSlip[wi] && exact)
 					{
-						l.m_A[rw] = l.m_A[rw] - rkrw[rw];
-						l.m_B[rw] = l.m_B[rw] + rkw[rw];
-						l.m_C[rw] = l.m_C[rw] + Kw[rw];
+						// EXACT Coulomb, as the ground's (relative to the object)
+						vector shw;
+						if ((gdw & 4) != 0)
+							shw = l.m_aWGdDir[wi];
+						else
+							shw = vtw / vtnw;
+						vector tdw = wn - shw * m_fMu;
+						f0w = tdw * (fnw + mnw * wn[1] * G);
+						vector tLw = MtV(l.m_R, tdw);
+						Kw[0] = nLw * (mnw * tLw[0]);
+						Kw[1] = nLw * (mnw * tLw[1]);
+						Kw[2] = nLw * (mnw * tLw[2]);
+						mtwc = 0;
+						cw.m_bEx = true;
+						cw.m_vT = tdw;
+						cw.m_vSh = shw;
+						cw.m_fVtn = vtnw;
 					}
+					else
+					{
+						if (l.m_aWSlip[wi])
+						{
+							float csw = m_fMu * l.m_aWFns[wi] / vtnw;
+							mtwc = h * csw;
+							ftw = vtw * -csw;
+						}
+						float dmw = mnw - mtwc;
+						f0w = wn * fnw + ftw + Vector(0, mtwc * G, 0) + wn * (dmw * wn[1] * G);
+						Kw[0] = Vector(mtwc, 0, 0) + nLw * (dmw * nLw[0]);
+						Kw[1] = Vector(0, mtwc, 0) + nLw * (dmw * nLw[1]);
+						Kw[2] = Vector(0, 0, mtwc) + nLw * (dmw * nLw[2]);
+					}
+					AddK(l, rcw, Kw);
 					vector flw = MtV(l.m_R, f0w);
 					l.m_vPn = l.m_vPn - Cr(rcw, flw);
 					l.m_vPf = l.m_vPf - flw;
-					ARAG_FsContact cw = new ARAG_FsContact();
 					cw.m_iLink = i;
 					cw.m_iSphere = wi;
 					cw.m_vRc = rcw;
@@ -1701,6 +1958,7 @@ class ARAG_FsRagdoll
 			vector Ia0[3];
 			vector Ia1[3];
 			vector Ia2[3];
+			vector Ia3[3];			// lower-left
 			vector pan;
 			vector paf;
 			if (lj.m_iType == 1)
@@ -1780,34 +2038,39 @@ class ARAG_FsRagdoll
 				D[2] = D[2] + Dadd[2];
 				Inv3(D, lj.m_Di);
 				lj.m_vUu = tau - lj.m_vPn;
-				// Ia = IA - U Di U^T: A - A Di A, B - A Di B, C - B^T Di B
+				// Ia = IA - U Di W (U = [A; D], W = [A, B]): A - A Di A, B - A Di B, D - D Di A, C - D Di B
 				vector ADi[3];
 				Mul(lj.m_A, lj.m_Di, ADi);
 				vector t0[3];
 				Mul(ADi, lj.m_A, t0);
 				vector t1[3];
 				Mul(ADi, lj.m_B, t1);
-				vector BtDi[3];
-				MulTA(lj.m_B, lj.m_Di, BtDi);
+				vector DDi[3];
+				Mul(lj.m_D, lj.m_Di, DDi);
 				vector t2[3];
-				Mul(BtDi, lj.m_B, t2);
+				Mul(DDi, lj.m_B, t2);
+				vector t3[3];
+				Mul(DDi, lj.m_A, t3);
 				for (int r = 0; r < 3; r++)
 				{
 					Ia0[r] = lj.m_A[r] - t0[r];
 					Ia1[r] = lj.m_B[r] - t1[r];
 					Ia2[r] = lj.m_C[r] - t2[r];
+					Ia3[r] = lj.m_D[r] - t3[r];
 				}
 				// pa = pA + Ia c + U Di u
 				vector diu = MV(lj.m_Di, lj.m_vUu);
 				pan = lj.m_vPn + MV(Ia0, lj.m_vCw) + MV(Ia1, lj.m_vCl) + MV(lj.m_A, diu);
-				paf = lj.m_vPf + MtV(Ia1, lj.m_vCw) + MV(Ia2, lj.m_vCl) + MtV(lj.m_B, diu);
+				paf = lj.m_vPf + MV(Ia3, lj.m_vCw) + MV(Ia2, lj.m_vCl) + MV(lj.m_D, diu);
 			}
 			else
 			{
-				// HINGE: S = [s; 0] -> U = (A s, B^T s), D = s.A.s (+ drives / limits / damping)
+				// HINGE: S = [s; 0] -> U = IA S = (A s, D s), W = S^T IA = (A^T s, B^T s), D = s.A.s (+ drives / limits / damping)
 				vector s = lj.m_vAxis;
 				lj.m_vUw = MV(lj.m_A, s);
-				lj.m_vUl = MtV(lj.m_B, s);
+				lj.m_vUl = MV(lj.m_D, s);
+				lj.m_vWw = MtV(lj.m_A, s);
+				lj.m_vWl = MtV(lj.m_B, s);
 				float jdh = m_fBaseKd;
 				if (lj.m_fJd >= 0)
 					jdh = lj.m_fJd;
@@ -1877,13 +2140,14 @@ class ARAG_FsRagdoll
 				float di = lj.m_fDi;
 				for (int r1 = 0; r1 < 3; r1++)
 				{
-					Ia0[r1] = lj.m_A[r1] - lj.m_vUw * (lj.m_vUw[r1] * di);
-					Ia1[r1] = lj.m_B[r1] - lj.m_vUl * (lj.m_vUw[r1] * di);
-					Ia2[r1] = lj.m_C[r1] - lj.m_vUl * (lj.m_vUl[r1] * di);
+					Ia0[r1] = lj.m_A[r1] - lj.m_vWw * (lj.m_vUw[r1] * di);
+					Ia1[r1] = lj.m_B[r1] - lj.m_vWl * (lj.m_vUw[r1] * di);
+					Ia2[r1] = lj.m_C[r1] - lj.m_vWl * (lj.m_vUl[r1] * di);
+					Ia3[r1] = lj.m_D[r1] - lj.m_vWw * (lj.m_vUl[r1] * di);
 				}
 				float sc = u1 * di;
 				pan = lj.m_vPn + MV(Ia0, lj.m_vCw) + MV(Ia1, lj.m_vCl) + lj.m_vUw * sc;
-				paf = lj.m_vPf + MtV(Ia1, lj.m_vCw) + MV(Ia2, lj.m_vCl) + lj.m_vUl * sc;
+				paf = lj.m_vPf + MV(Ia3, lj.m_vCw) + MV(Ia2, lj.m_vCl) + lj.m_vUl * sc;
 			}
 			// into the parent: IA_p += X^T Ia X, pA_p += X^T pa  (X = (E, r))
 			ARAG_FsLink pj = m_aL[lj.m_iParent];
@@ -1899,6 +2163,11 @@ class ARAG_FsRagdoll
 			vector rC[3];
 			Mul(Ia2, lj.m_E, tC);
 			MulTA(lj.m_E, tC, rC);
+			vector tD[3];
+			vector rD[3];
+			Mul(Ia3, lj.m_E, tD);
+			MulTA(lj.m_E, tD, rD);
+			// X^T [[rA, rB], [rD, rC]] X, X = [[1, 0], [-rx, 1]]: A + rx D - (B + rx C) rx, B + rx C, D - C rx, C
 			vector rx2[3];
 			Skew(lj.m_vTree, rx2);
 			vector rxC[3];
@@ -1907,14 +2176,17 @@ class ARAG_FsRagdoll
 			nB[0] = rB[0] + rxC[0];
 			nB[1] = rB[1] + rxC[1];
 			nB[2] = rB[2] + rxC[2];
-			vector rxBt[3];
-			MulBT(rx2, rB, rxBt);
+			vector rxD[3];
+			Mul(rx2, rD, rxD);
 			vector nBrx[3];
 			Mul(nB, rx2, nBrx);
+			vector Crx[3];
+			Mul(rC, rx2, Crx);
 			for (int r2 = 0; r2 < 3; r2++)
 			{
-				pj.m_A[r2] = pj.m_A[r2] + rA[r2] + rxBt[r2] - nBrx[r2];
+				pj.m_A[r2] = pj.m_A[r2] + rA[r2] + rxD[r2] - nBrx[r2];
 				pj.m_B[r2] = pj.m_B[r2] + nB[r2];
+				pj.m_D[r2] = pj.m_D[r2] + rD[r2] - Crx[r2];
 				pj.m_C[r2] = pj.m_C[r2] + rC[r2];
 			}
 			vector fp = MtV(lj.m_E, paf);
@@ -1923,23 +2195,23 @@ class ARAG_FsRagdoll
 		}
 		// PASS 3: accelerations, root to leaf (gravity as a fake +g base acceleration)
 		ARAG_FsLink rt = m_aL[0];
-			// a_root = -IA^-1 pA (6x6 by the Schur complement on the mass block)
+			// a_root = -IA^-1 pA (6x6 by the Schur complement on the mass block; IA = [[A, B], [D, C]], general)
 			vector Ci[3];
 			Inv3(rt.m_C, Ci);
 			vector BCi[3];
 			Mul(rt.m_B, Ci, BCi);
-			vector BCiBt[3];
-			MulBT(BCi, rt.m_B, BCiBt);
+			vector BCiD[3];
+			Mul(BCi, rt.m_D, BCiD);
 			vector Sc[3];
-			Sc[0] = rt.m_A[0] - BCiBt[0];
-			Sc[1] = rt.m_A[1] - BCiBt[1];
-			Sc[2] = rt.m_A[2] - BCiBt[2];
+			Sc[0] = rt.m_A[0] - BCiD[0];
+			Sc[1] = rt.m_A[1] - BCiD[1];
+			Sc[2] = rt.m_A[2] - BCiD[2];
 			vector Si[3];
 			Inv3(Sc, Si);
 			vector pp = rt.m_vPn * -1;
 			vector pq = rt.m_vPf * -1;
 			vector xw = MV(Si, pp - MV(BCi, pq));
-			vector xl = MV(Ci, pq - MtV(rt.m_B, xw));
+			vector xl = MV(Ci, pq - MV(rt.m_D, xw));
 			rt.m_vAw = xw;
 			rt.m_vAl = xl;
 			gupL = MV(rt.m_E, Vector(0, G, 0));
@@ -1961,14 +2233,29 @@ class ARAG_FsRagdoll
 			}
 			else
 			{
-				float qdd1 = (lk.m_vUu[0] - vector.Dot(lk.m_vUw, apw) - vector.Dot(lk.m_vUl, apl)) * lk.m_fDi;
+				float qdd1 = (lk.m_vUu[0] - vector.Dot(lk.m_vWw, apw) - vector.Dot(lk.m_vWl, apl)) * lk.m_fDi;
 				lk.m_vQdd = Vector(qdd1, 0, 0);
 				lk.m_vAw = apw + lk.m_vAxis * qdd1;
 				lk.m_vAl = apl;
 			}
 		}
+	}
+
+	//! after the accepted solve: friction anchors, logged force, integrate
+	protected void Finish()
+	{
+		float h = m_fH;
+		int n = m_aL.Count();
 		// contact forces as solved: friction anchors, logged force
 		m_vForce = vector.Zero;
+		m_iTrG = 0;
+		m_iTrGSlip = 0;
+		m_fTrGN = 0;
+		m_fTrGT = 0;
+		m_iTrW = 0;
+		m_iTrWSlip = 0;
+		m_fTrWN = 0;
+		m_fTrWT = 0;
 		foreach (ARAG_FsLink lz : m_aL)
 			lz.m_fFn = 0;
 		foreach (ARAG_FsContact cn : m_aCon)
@@ -1978,9 +2265,39 @@ class ARAG_FsRagdoll
 			vector aw = MV(lc.m_R, al);
 			vector cnn = cn.m_vN;
 			vector F = cn.m_vF0 - aw * cn.m_fMt - cnn * ((cn.m_fMn - cn.m_fMt) * vector.Dot(cnn, aw));
+			if (cn.m_bEx)
+				F = cn.m_vF0 - cn.m_vT * (cn.m_fMn * vector.Dot(cnn, aw));
 			m_vForce = m_vForce + F;
 			lc.m_fFn = lc.m_fFn + F[1];
 			float fnn = vector.Dot(F, cnn);
+			float ftr = (F - cnn * fnn).Length();
+			if (cn.m_bWorld)
+			{
+				m_iTrW++;
+				m_fTrWN = m_fTrWN + fnn;
+				m_fTrWT = m_fTrWT + ftr;
+				if (lc.m_aWSlip[cn.m_iSphere])
+					m_iTrWSlip++;
+			}
+			else
+			{
+				m_iTrG++;
+				m_fTrGN = m_fTrGN + fnn;
+				m_fTrGT = m_fTrGT + ftr;
+				if (lc.m_aSlip[cn.m_iSphere])
+					m_iTrGSlip++;
+			}
+			if (fnn > 5 && ftr / fnn > m_fTrRatio)
+			{
+				m_fTrRatio = ftr / fnn;
+				string kindTr = "ground";
+				if (cn.m_bWorld)
+					kindTr = "world";
+				string stTr = "stick";
+				if (cn.m_bEx)
+					stTr = "slip";
+				m_sTrWorst = string.Format("%1 %2 #%3 %4 N %5 N %6", lc.m_sName, kindTr, cn.m_iSphere, Math.Round(fnn), Math.Round(ftr), stTr);
+			}
 			if (cn.m_bWorld)
 			{
 				if (fnn <= 0)
