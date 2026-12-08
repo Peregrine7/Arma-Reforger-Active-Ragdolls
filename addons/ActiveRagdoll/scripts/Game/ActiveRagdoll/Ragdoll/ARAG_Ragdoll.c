@@ -68,8 +68,11 @@ class ARAG_RagPartEntity : GenericEntity
 
 	override void EOnContact(IEntity owner, IEntity other, Contact contact)
 	{
-		if (m_Rag)
-			m_Rag.OnBodyContact(m_iBody, other, contact);
+		// a ragdoll's own or another's part: never a surface (ARAG_FsWorld.Wanted) - the commonest contact by far
+		// (his proxies overlap at every joint), so out before anything else
+		if (!m_Rag || ARAG_RagPartEntity.Cast(other) || ARAG_RagdollEntity.Cast(other))
+			return;
+		m_Rag.OnBodyContact(m_iBody, other, contact);
 	}
 }
 
@@ -2035,8 +2038,13 @@ class ARAG_RagdollEntity : GenericEntity
 	//! The pelvis is this entity
 	override void EOnContact(IEntity owner, IEntity other, Contact contact)
 	{
-		OnBodyContact(FindBody("pelvis"), other, contact);
+		if (ARAG_RagPartEntity.Cast(other) || ARAG_RagdollEntity.Cast(other))
+			return;		// a ragdoll part (see ARAG_RagPartEntity.EOnContact)
+		if (m_iPelvisBody < 0 || m_iPelvisBody >= m_aBodies.Count() || m_aBodies[m_iPelvisBody].m_sName != "pelvis")
+			m_iPelvisBody = FindBody("pelvis");
+		OnBodyContact(m_iPelvisBody, other, contact);
 	}
+	protected int m_iPelvisBody = -1;
 
 	//! A body touched something: remember what (self / ground / other) for the spike classification
 	void OnBodyContact(int body, IEntity other, Contact contact)
@@ -3633,6 +3641,7 @@ class ARAG_RagdollEntity : GenericEntity
 		vector origin = Vector(p3[0], GetWorld().GetSurfaceY(p3[0], p3[2]), p3[2]);
 		fs.Finalise(origin, skin);
 		fs.m_fMargin = ARAG_RagdollSettings.s_fContactMargin;
+		fs.m_iCoulombPasses = ARAG_RagdollSettings.s_iCoulombPasses;
 		fs.m_fMu = ARAG_RagdollSettings.s_fFriction;
 		fs.m_fLinDamp = ARAG_RagdollSettings.s_fLinDamp;
 		fs.m_fAngDamp = ARAG_RagdollSettings.s_fAngDamp;
@@ -4100,6 +4109,7 @@ class ARAG_RagdollEntity : GenericEntity
 		}
 		fs.Finalise(origin, 0.003);
 		fs.m_fMargin = ARAG_RagdollSettings.s_fContactMargin;
+		fs.m_iCoulombPasses = ARAG_RagdollSettings.s_iCoulombPasses;
 		fs.m_fMu = ARAG_RagdollSettings.s_fFriction;
 		fs.m_fLinDamp = ARAG_RagdollSettings.s_fLinDamp;
 		fs.m_fAngDamp = ARAG_RagdollSettings.s_fAngDamp;
@@ -4167,7 +4177,7 @@ class ARAG_RagdollEntity : GenericEntity
 			m_iFsLog++;
 		}
 		// BIG MOMENTUM FIX (a launch: 40 m/s up off a car, 3239 kg m/s): the step's contacts as it happened
-		if (m_Fs.m_fMomFixP > 300 && m_iBigFixLog < 10)
+		if (m_Fs.m_fMomFixP > 300 && m_iBigFixLog < 10 && ARAG_Log.Verbose())
 		{
 			m_iBigFixLog++;
 			vector cvb = m_Fs.ComVelocity();
@@ -4182,7 +4192,7 @@ class ARAG_RagdollEntity : GenericEntity
 				m_Fs.m_fMomFixP, m_Fs.m_fEnFix, cvb, m_Fs.m_iTrW, Math.Round(m_Fs.m_fTrWN), planes, string.Format("%1 | ground %2 N %3 | clamps %4", touching, m_Fs.m_iTrG, Math.Round(m_Fs.m_fTrGN), m_Fs.m_iClamped)), LogLevel.WARNING);
 		}
 		// CONTACT TRACE, first 2 s every 0.1 s: body speed (centre of mass, horizontal) and what the contacts do
-		if (m_fFsT <= 2.05 && m_fFsT >= m_fFsTrNext)
+		if (m_fFsT <= 2.05 && m_fFsT >= m_fFsTrNext && ARAG_Log.Verbose())
 		{
 			m_fFsTrNext = m_fFsTrNext + 0.1;
 			vector cv = m_Fs.ComVelocity();
@@ -4272,7 +4282,8 @@ class ARAG_RagdollEntity : GenericEntity
 		FsTrace(dt);
 		m_fFsAcc += dt;
 		int g = 0;
-		while (m_fFsAcc >= m_Fs.m_fH && g < 8)
+		int gMax = Math.Max(ARAG_RagdollSettings.s_iMaxStepsPerFrame, 1);
+		while (m_fFsAcc >= m_Fs.m_fH && g < gMax)
 		{
 			m_fFsAcc -= m_Fs.m_fH;
 			g++;
@@ -4283,9 +4294,14 @@ class ARAG_RagdollEntity : GenericEntity
 			else if (m_FsAmp)
 				m_FsAmp.Act(m_Fs);
 			m_Fs.Step();
+			CheckSolverHealth();
 			if (m_FsRec)
 				m_FsRec.Row(m_Fs);
 		}
+		// behind by more than the cap (a slow frame, a hitch): drop the rest - he runs slow for that frame rather
+		// than owing steps to the next one (which made the next frame slower still)
+		if (g >= gMax && m_fFsAcc >= m_Fs.m_fH)
+			m_fFsAcc = 0;
 		if (!FsPoseBodies())
 			return;
 		JitterCheck(dt);
@@ -4337,6 +4353,32 @@ class ARAG_RagdollEntity : GenericEntity
 	static const float PROXY_SNAP = 0.5;	//!< m: a proxy this far from its target (stuck, shoved) is put back
 	static const float BLOWUP_SPEED = 12;	//!< m/s: a body part this fast with no hit to explain it = a blow-up (logged)
 	protected float m_fBlowupLogT = -10;
+	// SOLVER HEALTH: the signs of a blow-up from inside the solver (not a fall or a hit: those are physical). Once
+	// seen, this ragdoll re-solves its steps (ARAG_RagdollSettings.s_iCoulombPassesBlown) for the rest of its life
+	static const float BLOWN_MOM_FIX = 300;	//!< kg m/s in one step (a normal impact: up to ~30)
+	static const float BLOWN_EN_FIX = 200;	//!< J taken out in one step (a normal impact: up to ~15)
+	protected int m_iHealthClamps;
+	protected bool m_bBlown;
+
+	protected void CheckSolverHealth()
+	{
+		if (m_bBlown)
+			return;
+		string why;
+		if (m_Fs.m_fMomFixP > BLOWN_MOM_FIX)
+			why = string.Format("momentum corrected by %1 kg m/s", Math.Round(m_Fs.m_fMomFixP));
+		else if (m_Fs.m_fEnFix > BLOWN_EN_FIX)
+			why = string.Format("energy corrected by %1 J", Math.Round(m_Fs.m_fEnFix));
+		else if (m_Fs.m_iClamped > m_iHealthClamps)
+			why = string.Format("%1 speed clamps", m_Fs.m_iClamped - m_iHealthClamps);
+		m_iHealthClamps = m_Fs.m_iClamped;
+		if (why == string.Empty)
+			return;
+		m_bBlown = true;
+		int was = m_Fs.m_iCoulombPasses;
+		m_Fs.m_iCoulombPasses = Math.Max(was, ARAG_RagdollSettings.s_iCoulombPassesBlown);
+		ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] solver blow-up sign at t %2 s (%3): solves per step %4 -> %5 for this ragdoll", m_sTag, m_fFsT, why, was, m_Fs.m_iCoulombPasses), LogLevel.WARNING);
+	}
 	// JITTER DETECTOR: per link, its velocity last frame and how often it reversed in the current second
 	static const int JITTER_FLIPS = 5;		//!< reversals in a second (above JITTER_SPEED) = jitter
 	static const float JITTER_SPEED = 0.05;
@@ -4698,7 +4740,7 @@ class ARAG_RagdollEntity : GenericEntity
 			// the take-over pose, carried by the hips - torso shots land, head shots mostly miss)
 			if (ARAG_RagdollSettings.s_bAnimateColliders)
 				GameAnimationUtils.AnimateColliders(skin);
-			if (skin == m_SkinSoldier)
+			if (skin == m_SkinSoldier && ARAG_Log.Verbose())
 				LogVisibility(skin, hipsW[3]);
 		}
 	}
@@ -4734,7 +4776,7 @@ class ARAG_RagdollEntity : GenericEntity
 		string what = "periodic";
 		if (missLog)
 			what = string.Format("NOT RENDERED while looked at (%1 times)", m_iVisMissed);
-		ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] VIS %2: our pelvis %3, his entity %4 (pinned %5), world bounds %6 .. %7 (pelvis inside: %8), local bounds %9", m_sTag,
+		ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] VIS %2: our pelvis %3, his entity %4 (pinned %5), world bounds %6 .. %7 (pelvis inside: %8), local bounds %9", m_sTag,
 			what, pelvis, skin.GetOrigin(), m_bDriveSoldierPhysics, wmn, wmx, inside, string.Format("%1 .. %2 | rendered %3, looking %4 at %5 m, his body %6, parent %7", lmn, lmx, skin.IsRendered(), looking, dist, body, skin.GetParent())), LogLevel.WARNING);
 	}
 

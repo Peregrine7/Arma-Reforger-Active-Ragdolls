@@ -53,6 +53,8 @@ class ARAG_FsLink
 	ref array<vector> m_aAnchor = {};	//!< friction anchor per sphere (world)
 	ref array<vector> m_aNrm = {};		//!< ground normal under each touching sphere (this step)
 	ref array<bool> m_aHas = {};
+	ref array<float> m_aGyC = {};		//!< terrain height under each sphere, measured once per step (re-solves reuse it)
+	ref array<vector> m_aGnC = {};		//!< ...and its normal (one per link: zero = the sphere was not close)
 	ref array<bool> m_aSlip = {};		//!< friction: slipping (Coulomb drag, no anchor spring)
 	ref array<float> m_aFns = {};		//!< friction: last solved normal force (N)
 	ref array<int> m_aGd = {};			//!< EXACT Coulomb, this step's re-solve guards: 1 released (it pulled), 2 sticks, 4 slips along m_aGdDir
@@ -146,6 +148,30 @@ class ARAG_FsRagdoll
 
 	ref array<ref ARAG_FsLink> m_aL = {};
 	protected ref array<ref ARAG_FsContact> m_aCon = {};
+	protected ref array<ref ARAG_FsContact> m_aConPool = {};	//!< reused contact records (no allocation per contact per solve)
+	protected int m_iConUsed;
+
+	//! a contact record from the pool, cleared
+	protected ARAG_FsContact NewContact()
+	{
+		ARAG_FsContact c;
+		if (m_iConUsed < m_aConPool.Count())
+		{
+			c = m_aConPool[m_iConUsed];
+			c.m_bWorld = false;
+			c.m_bEx = false;
+			c.m_vT = vector.Zero;
+			c.m_vSh = vector.Zero;
+			c.m_fVtn = 0;
+		}
+		else
+		{
+			c = new ARAG_FsContact();
+			m_aConPool.Insert(c);
+		}
+		m_iConUsed++;
+		return c;
+	}
 	float m_fH = 1.0 / 60.0;
 	float m_fKn = 200000;
 	float m_fCn = 3000;
@@ -159,7 +185,11 @@ class ARAG_FsRagdoll
 	//! contact found pulling is released (the ground only pushes); a slide its friction would reverse sticks; a
 	//! stick holding more than mu x its normal force slips against that force.
 	bool m_bExactCoulomb = true;
-	static const int COULOMB_PASSES = 4;
+	static const int COULOMB_PASSES = 4;	//!< the most solves a step may take (fs_ref.Sim.COULOMB_PASSES)
+	//! solves allowed per step, 1..COULOMB_PASSES. 1 = the LAGGED law (one solve, the old cost); 2+ = exact
+	//! friction with up to that many solves. GAME: ARAG_RagdollSettings.s_iCoulombPasses, raised to
+	//! s_iCoulombPassesBlown for a ragdoll once it shows a blow-up
+	int m_iCoulombPasses = COULOMB_PASSES;
 	int m_iCoulombRedos;	//!< re-solves so far (diagnostics)
 	// CONTACT TRACE (diagnostics, last step): ground / world contacts, their normal and friction totals, slipping
 	// exact contacts, and the worst friction / normal ratio of one contact since ResetTrace
@@ -575,6 +605,8 @@ class ARAG_FsRagdoll
 		l.m_aAnchor.Insert(vector.Zero);
 		l.m_aNrm.Insert(vector.Up);
 		l.m_aHas.Insert(false);
+		l.m_aGyC.Insert(0);
+		l.m_aGnC.Insert(vector.Up);
 		l.m_aSlip.Insert(false);
 		l.m_aFns.Insert(0);
 		l.m_aGd.Insert(0);
@@ -1389,9 +1421,38 @@ class ARAG_FsRagdoll
 		l.m_vPf = l.m_vPf - fl;
 	}
 
+	// SELF-COLLISION of the step's first solve, replayed by a re-solve (the same pose and velocities)
+	protected ref array<int> m_aScL = {};
+	protected ref array<vector> m_aScRc = {};
+	protected ref array<vector> m_aScN = {};
+	protected ref array<float> m_aScMn = {};
+	protected ref array<vector> m_aScF = {};
+
+	protected void AddSelfPoint(ARAG_FsLink l, int li, vector rc, vector nW, float mn, vector f0)
+	{
+		AddPoint(l, rc, nW, mn, f0);
+		m_aScL.Insert(li);
+		m_aScRc.Insert(rc);
+		m_aScN.Insert(nW);
+		m_aScMn.Insert(mn);
+		m_aScF.Insert(f0);
+	}
+
 	//! SELF-COLLISION: each side implicit against the other's point moving at its current velocity
 	protected void SelfCollide()
 	{
+		if (m_bGroundFresh)
+		{
+			// a re-solve: the first solve's pairs, as they were
+			for (int sr = 0; sr < m_aScL.Count(); sr++)
+				AddPoint(m_aL[m_aScL[sr]], m_aScRc[sr], m_aScN[sr], m_aScMn[sr], m_aScF[sr]);
+			return;
+		}
+		m_aScL.Clear();
+		m_aScRc.Clear();
+		m_aScN.Clear();
+		m_aScMn.Clear();
+		m_aScF.Clear();
 		m_fSelfPen = 0;
 		float h = m_fH;
 		float mn = h * h * m_fSelfK + h * m_fSelfC;
@@ -1431,9 +1492,9 @@ class ARAG_FsRagdoll
 				float f = m_fSelfK * (pen - h * vn) - m_fSelfC * vn;
 				// + K g_up: undo the fake +g base acceleration
 				float gn = mn * vector.Dot(nrm, gup);
-				AddPoint(la, rca, nrm, mn, nrm * (f + gn));
+				AddSelfPoint(la, m_aLpA[p], rca, nrm, mn, nrm * (f + gn));
 				vector nb = nrm * -1;
-				AddPoint(lb, rcb, nb, mn, nb * f + nrm * gn);
+				AddSelfPoint(lb, m_aLpB[p], rcb, nb, mn, nb * f + nrm * gn);
 			}
 		}
 	}
@@ -1479,15 +1540,19 @@ class ARAG_FsRagdoll
 	// -- one step ---------------------------------------------------------------------------------------
 	void Step()
 	{
-		bool exact = m_bExactCoulomb && m_fMu > 0;
+		int passes = Math.ClampInt(m_iCoulombPasses, 1, COULOMB_PASSES);
+		// exact friction needs its guards (a re-solve): in one solve it let pulling contacts and reversed slides
+		// through (fs_ref, a tumble on the ground: up to 1 kJ gained, 17 m/s). One solve = the lagged law
+		bool exact = m_bExactCoulomb && m_fMu > 0 && passes > 1;
 		if (exact)
 			SaveContacts();
-		for (int pass = 0; pass < COULOMB_PASSES; pass++)
+		m_bGroundFresh = false;
+		for (int pass = 0; pass < passes; pass++)
 		{
 			if (pass > 0)
 				RestoreContacts();
 			Solve(exact);
-			if (!exact || pass == COULOMB_PASSES - 1)
+			if (!exact || pass == passes - 1)
 				break;
 			if (CoulombGuards() == 0)
 				break;
@@ -1618,6 +1683,10 @@ class ARAG_FsRagdoll
 		return changed;
 	}
 
+	//! the step's first solve is done: a re-solve starts from the same pose and velocities, so it reuses that
+	//! solve's terrain heights (engine queries: the costliest part of a solve in script) and self-collision
+	protected bool m_bGroundFresh;
+
 	//! one solve of the step: kinematics, contacts, articulated inertias, accelerations (no state advanced but the
 	//! contacts' stick / slip bookkeeping, which a re-solve restores first)
 	protected void Solve(bool exact)
@@ -1625,6 +1694,7 @@ class ARAG_FsRagdoll
 		float h = m_fH;
 		int n = m_aL.Count();
 		m_aCon.Clear();
+		m_iConUsed = 0;
 		vector gupL;
 		// PASS 1: kinematics, velocities, bias, contacts
 		for (int i = 0; i < n; i++)
@@ -1730,6 +1800,8 @@ class ARAG_FsRagdoll
 			if (nc == 0)
 				continue;
 			vector nL;
+			bool lnDone = false;	// the link's terrain normal: measured once, at its centre of mass, when a sphere is close
+			vector lnGround = vector.Up;
 			float mn = h * h * m_fKn + h * m_fCn;
 			float mt = h * h * m_fKt + h * m_fCt;
 			for (int ci = 0; ci < nc; ci++)
@@ -1740,12 +1812,29 @@ class ARAG_FsRagdoll
 				float d = m_fGround - (pw[1] - l.m_aCr[ci]);
 				if (m_bTerrain)
 				{
-					// the terrain under this sphere: height, and its slope only when close
-					float gy = GroundY(pw);
+					// the terrain under this sphere: height, and its slope only when close (the slope is the LINK's:
+					// four terrain queries per link, not per sphere - the terrain is smooth over a body part)
+					float gy;
+					if (m_bGroundFresh)
+						gy = l.m_aGyC[ci];
+					else
+					{
+						gy = GroundY(pw);
+						l.m_aGyC[ci] = gy;
+						if (gy + m_fSkin + m_fMargin - (pw[1] - l.m_aCr[ci]) > -0.05)
+						{
+							if (!lnDone)
+							{
+								lnGround = GroundNormal(l.m_vP + MV(l.m_R, l.m_vCom));
+								lnDone = true;
+							}
+							l.m_aGnC[ci] = lnGround;
+						}
+					}
 					d = gy + m_fSkin + m_fMargin - (pw[1] - l.m_aCr[ci]);
 					if (d > -0.05)
 					{
-						gn = GroundNormal(pw);
+						gn = l.m_aGnC[ci];
 						d = l.m_aCr[ci] - vector.Dot(gn, pw - Vector(pw[0], gy + m_fSkin + m_fMargin, pw[2]));
 					}
 				}
@@ -1809,7 +1898,7 @@ class ARAG_FsRagdoll
 				nL = MtV(l.m_R, gn);
 				vector K[3];
 				vector f0;
-				ARAG_FsContact con = new ARAG_FsContact();
+				ARAG_FsContact con = NewContact();
 				if (l.m_aSlip[ci] && exact)
 				{
 					// EXACT Coulomb: F = (n - mu s^) Fn, Fn = fn0 - mn n.a of THIS solve (+ Kw g_up: the gravity trick)
@@ -1926,7 +2015,7 @@ class ARAG_FsRagdoll
 					vector nLw = MtV(l.m_R, wn);
 					vector Kw[3];
 					vector f0w;
-					ARAG_FsContact cw = new ARAG_FsContact();
+					ARAG_FsContact cw = NewContact();
 					if (l.m_aWSlip[wi] && exact)
 					{
 						// EXACT Coulomb, as the ground's (relative to the object)
@@ -2268,6 +2357,7 @@ class ARAG_FsRagdoll
 				lk.m_vAl = apl;
 			}
 		}
+		m_bGroundFresh = true;
 	}
 
 	//! after the accepted solve: friction anchors, logged force, integrate

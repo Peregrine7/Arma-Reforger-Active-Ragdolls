@@ -91,6 +91,15 @@ class ARAG_TestDirectorEntity : GenericEntity
 	[Attribute("0", UIWidgets.Slider, "CONTACT MARGIN (m): our ragdoll's floor and object surfaces this much further out (his mesh is bigger than our contact spheres). 0 = as trained", "0 0.15 0.005", category: "Ragdoll")]
 	protected float m_fContactMargin;
 
+	[Attribute("2", UIWidgets.Slider, "SOLVES PER STEP: 1 = the old lagged friction law, one solve (cheapest). 2-4 = exact friction (never past Coulomb), re-solving up to that many times. A ragdoll that shows a blow-up switches to 'after a blow-up'", "1 4 1", category: "Ragdoll")]
+	protected int m_iCoulombPasses;
+
+	[Attribute("4", UIWidgets.Slider, "SOLVES PER STEP after a blow-up (a big momentum / energy correction or a speed clamp), for the rest of that ragdoll's life", "1 4 1", category: "Ragdoll")]
+	protected int m_iCoulombPassesBlown;
+
+	[Attribute("4", UIWidgets.Slider, "MAX SOLVER STEPS PER FRAME (60 Hz): 4 keeps real time down to 15 fps; a slower frame drops the rest (slow motion) instead of owing it to the next", "1 8 1", category: "Ragdoll")]
+	protected int m_iMaxStepsPerFrame;
+
 	[Attribute("0", UIWidgets.CheckBox, "DEBUG: draw OUR ragdoll's collision spheres (ground contact + self-collision): yellow torso, red head / neck, blue arms, green legs, white touching the ground; a panel lists each part's sphere radii", category: "Ragdoll")]
 	protected bool m_bDrawOurColliders;
 
@@ -431,6 +440,9 @@ class ARAG_TestDirectorEntity : GenericEntity
 		ARAG_RagdollSettings.s_bHandBackDown = m_bHandBackDown;
 		ARAG_RagdollSettings.s_bHitCollidersFollow = m_bHitCollidersFollow;
 		ARAG_RagdollSettings.s_fContactMargin = m_fContactMargin;
+		ARAG_RagdollSettings.s_iCoulombPasses = m_iCoulombPasses;
+		ARAG_RagdollSettings.s_iCoulombPassesBlown = m_iCoulombPassesBlown;
+		ARAG_RagdollSettings.s_iMaxStepsPerFrame = m_iMaxStepsPerFrame;
 		ARAG_RagdollSettings.s_fFriction = m_fFriction;
 		ARAG_RagdollSettings.s_fLinDamp = m_fLinDamp;
 		ARAG_RagdollSettings.s_fAngDamp = m_fAngDamp;

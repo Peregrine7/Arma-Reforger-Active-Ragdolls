@@ -72,6 +72,8 @@ class ARAG_FsWorld
 	protected ref array<IEntity> m_aPe = {};
 	protected ref array<float> m_aPt = {};
 	protected ref array<bool> m_aPv = {};	//!< confirmed by a ray (else a guess, short-lived)
+	protected ref array<vector> m_aPc = {};	//!< the object's closing velocity at the plane (walls of moving objects), once a frame
+	protected ref array<ref array<int>> m_aByLink = {};	//!< each link's planes, rebuilt once a frame
 	protected ref array<float> m_aPb = {};	//!< m: how far behind this (moving) wall a sphere may be - the most it ever allowed
 	protected float m_fClock;
 	protected IEntity m_eOnly;			//!< the ray's one object			//!< s: the solver's own time (planes age with it, not the game's)
@@ -177,13 +179,13 @@ class ARAG_FsWorld
 	//! DIAGNOSTIC (stuck in a car, no planes in the trace): a contact with a moving object, what became of it
 	protected void LogDynContact(int li, IEntity other, Contact contact, string what)
 	{
-		if (m_iDynLog >= 20 || !other)
+		if (m_iDynLog >= 20 || !other || !ARAG_Log.Verbose())
 			return;
 		Physics ph = other.GetPhysics();
 		if (!ph || !ph.IsDynamic())
 			return;
 		m_iDynLog++;
-		ARAG_Log.L(string.Format("[ActiveRagdoll][world] contact %1: link %2 with %3 (root %4, %5 kg, %6 m/s) at %7, engine normal %8 -> %9", m_iDynLog, li, other,
+		ARAG_Log.V(string.Format("[ActiveRagdoll][world] contact %1: link %2 with %3 (root %4, %5 kg, %6 m/s) at %7, engine normal %8 -> %9", m_iDynLog, li, other,
 			other.GetRootParent(), ph.GetMass(), ph.GetVelocity().Length(), contact.Position, contact.Normal, what), LogLevel.WARNING);
 	}
 
@@ -342,7 +344,8 @@ class ARAG_FsWorld
 		{
 			if (!FloorSurfaceOk(li, other, p, n))
 			{
-				LogDynContact(li, other, contact, string.Format("floor-like %1 REJECTED (underside of a known floor)", n));
+				if (m_iDynLog < 20 && ARAG_Log.Verbose())
+					LogDynContact(li, other, contact, string.Format("floor-like %1 REJECTED (underside of a known floor)", n));
 				return;
 			}
 			// it may have removed planes: count this link's again
@@ -375,6 +378,7 @@ class ARAG_FsWorld
 			m_aPt.Insert(now);
 			m_aPv.Insert(ok);
 			m_aPb.Insert(0);
+			m_aPc.Insert(vector.Zero);
 			at = m_aPl.Count() - 1;
 		}
 		m_aPl[at] = li;
@@ -386,7 +390,8 @@ class ARAG_FsWorld
 		m_aPt[at] = now;
 		m_aPv[at] = ok;
 		m_aPb[at] = 0;	// a new surface (a known one returned above)
-		LogDynContact(li, other, contact, string.Format("NEW plane at %1 normal %2 (%3, moving wall %4, closing %5 m/s)", p, n, guessHow, movingWall, vcl.Length()));
+		if (m_iDynLog < 20 && ARAG_Log.Verbose())
+			LogDynContact(li, other, contact, string.Format("NEW plane at %1 normal %2 (%3, moving wall %4, closing %5 m/s)", p, n, guessHow, movingWall, vcl.Length()));
 	}
 
 	//! a HORIZONTAL surface (p, n) of object e for link li: is it a floor we may use? Not if this object already has
@@ -446,6 +451,7 @@ class ARAG_FsWorld
 		m_aPt.Remove(k);
 		m_aPv.Remove(k);
 		m_aPb.Remove(k);
+		m_aPc.Remove(k);
 	}
 
 	//! DIAGNOSTIC: what link li's spheres stand on (world planes: confirmed / guessed; the ground)
@@ -502,16 +508,28 @@ class ARAG_FsWorld
 		m_fClock += dt;
 		float now = Now();
 		// every plane where its object is NOW (it may have moved: a car, a door)
+		IEntity peLast = null;
+		vector peM[4];
 		for (int pk = 0; pk < m_aPl.Count(); pk++)
 		{
+			m_aPc[pk] = vector.Zero;
 			IEntity pe = m_aPe[pk];
 			if (!pe)
 				continue;
-			vector nw = FromObj(pe, m_aPnL[pk], false);
+			if (pe != peLast)
+			{
+				pe.GetWorldTransform(peM);	// once per object (its planes are listed together, mostly)
+				peLast = pe;
+			}
+			vector pnl = m_aPnL[pk];
+			vector nw = peM[0] * pnl[0] + peM[1] * pnl[1] + peM[2] * pnl[2];
 			if (nw.LengthSq() < 1e-8)
 				continue;
-			m_aPp[pk] = FromObj(pe, m_aPpL[pk], true);
+			vector ppl = m_aPpL[pk];
+			m_aPp[pk] = peM[0] * ppl[0] + peM[1] * ppl[1] + peM[2] * ppl[2] + peM[3];
 			m_aPn[pk] = nw.Normalized();
+			if (Math.AbsFloat(m_aPn[pk][1]) <= 0.7)
+				m_aPc[pk] = Closing(pe, m_aPp[pk], m_aPl[pk]);	// a wall: once a frame, not per sphere
 		}
 		for (int e = m_aPl.Count() - 1; e >= 0; e--)
 		{
@@ -528,12 +546,23 @@ class ARAG_FsWorld
 				m_aPnL.Remove(e);
 				m_aPv.Remove(e);
 				m_aPb.Remove(e);
+				m_aPc.Remove(e);
 				m_aPe.Remove(e);
 				m_aPt.Remove(e);
 			}
 		}
 		m_iPlanes = m_aPl.Count();
 		m_iTouching = 0;
+		int nLinks = m_Fs.m_aL.Count();
+		while (m_aByLink.Count() < nLinks)
+			m_aByLink.Insert(new array<int>());
+		for (int bl = 0; bl < nLinks; bl++)
+			m_aByLink[bl].Clear();
+		for (int bp = 0; bp < m_aPl.Count(); bp++)
+		{
+			if (m_aPl[bp] >= 0 && m_aPl[bp] < nLinks)
+				m_aByLink[m_aPl[bp]].Insert(bp);
+		}
 		for (int i = 0; i < m_Fs.m_aL.Count(); i++)
 		{
 			ARAG_FsLink l = m_Fs.m_aL[i];
@@ -543,9 +572,11 @@ class ARAG_FsWorld
 				float r = l.m_aCr[c];
 				int best = -1;
 				float bestPen = -s_fReach;
-				for (int k = 0; k < m_aPl.Count(); k++)
+				array<int> mine = m_aByLink[i];
+				for (int mk = 0; mk < mine.Count(); mk++)
 				{
-					if (m_aPl[k] != i || !OnPlane(k, cw, r))
+					int k = mine[mk];
+					if (!OnPlane(k, cw, r))
 						continue;
 					float pen = r + m_Fs.m_fMargin - vector.Dot(m_aPn[k], cw - m_aPp[k]);
 					if (pen > bestPen)
@@ -637,8 +668,7 @@ class ARAG_FsWorld
 		if (Math.AbsFloat(pn[1]) > 0.7)
 			return true;		// a floor / ceiling: any depth
 		float behind = s_fBehindWall * r;
-		vector vcl = Closing(m_aPe[k], m_aPp[k], m_aPl[k]);
-		float closing = vector.Dot(vcl, pn);
+		float closing = vector.Dot(m_aPc[k], pn);	// (Update: once a frame)
 		if (closing > 0)
 			m_aPb[k] = Math.Max(m_aPb[k], closing * s_fMoveLag + r);	// a moving wall: he can be this far in
 		// (kept while the plane lives: matched to the car's speed he is still inside, pushed out at the depenetration speed)
@@ -702,6 +732,7 @@ class ARAG_FsWorld
 		m_aPnL.Clear();
 		m_aPv.Clear();
 		m_aPb.Clear();
+		m_aPc.Clear();
 		m_aPe.Clear();
 		m_aPt.Clear();
 		m_Fs = null;

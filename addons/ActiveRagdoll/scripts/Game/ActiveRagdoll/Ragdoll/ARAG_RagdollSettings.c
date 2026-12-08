@@ -29,6 +29,15 @@ class ARAG_RagdollSettings
 	//! surfaces this much further out along their normal (his mesh is bigger than our contact spheres: limbs sank
 	//! into the ground and walls). The net's height input is measured from the raised floor, as in training
 	static float s_fContactMargin = 0;
+	//! SOLVES PER STEP of our solver. 1 = the old LAGGED friction law, one solve (cheapest). 2 - 4 = EXACT friction
+	//! (never past Coulomb), re-solving when a contact pulls, a slide would reverse or a stick passes mu x its normal
+	//! force - each re-solve a whole solve. A ragdoll that shows a blow-up (a big momentum or energy correction, a
+	//! speed clamp) gets s_iCoulombPassesBlown from then on
+	static int s_iCoulombPasses = 2;	//!< 2: exact friction at most two solves a step (fs_ref tumbles: as good as 4)
+	static int s_iCoulombPassesBlown = 4;
+	//! solver steps one frame may take to catch up (60 Hz: 4 = keeps real time down to 15 fps); the rest of a slower
+	//! frame is dropped (slow motion for that frame) instead of carried into the next
+	static int s_iMaxStepsPerFrame = 4;	//!< at most 4 (ARAG_FsRagdoll.COULOMB_PASSES)
 	static float s_fFriction = 1.0;	//!< our solver's friction (terrain and objects alike; the nets trained on 0.6 - 1.0; 1.0 = the training default)
 	//! BODY DAMPING of our solver: every link braked against the WORLD (f = -lin m v at its centre of mass,
 	//! tau = -ang Ic w). Not physical (air drag is ~0.4 v^2 N on the whole body, and nothing brakes a tumble's
