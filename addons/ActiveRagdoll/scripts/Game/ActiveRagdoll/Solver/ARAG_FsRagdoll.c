@@ -177,6 +177,8 @@ class ARAG_FsRagdoll
 	{
 		m_fTrRatio = 0;
 		m_sTrWorst = "";
+		m_fMomFixMaxP = 0;
+		m_fEnFixMax = 0;
 	}
 	float m_fGround;		//!< OUR contact plane (local y): the real ground + skin (flat mode)
 	bool m_bTerrain;		//!< follow the TERRAIN under each sphere (height + slope) instead of the flat plane
@@ -220,6 +222,33 @@ class ARAG_FsRagdoll
 	protected ref array<int> m_aLpCount = {};
 	protected ref array<int> m_aSpA = {};
 	protected ref array<int> m_aSpB = {};
+	//! MOMENTUM BUDGET: semi-implicit Euler in joint coordinates is not momentum-conserving (a fast-spinning body
+	//! gains speed by itself, ~(h w)^2 / 2 a step; a joint slamming its limit kicks the whole body), and the
+	//! self-collision pairs are each solved against a fixed partner (their pushes do not cancel). After each step
+	//! the error is projected out: total linear and angular momentum change by the EXTERNAL wrench of the solve only
+	//! (contacts, gravity, damping, pushes, hits; the pair forces are internal), as one rigid motion of the whole
+	//! body through the root. fs_ref.Sim(momentum_fix) the same (2026-12-08)
+	bool m_bMomentumFix = true;
+	protected vector m_vMomP;	//!< target linear momentum after this step (world)
+	protected vector m_vMomL;	//!< target angular momentum about the centre of mass after this step (world)
+	float m_fMomFixP;			//!< last step's correction: linear (kg m/s) / angular (kg m^2/s) - diagnostic
+	float m_fMomFixL;
+	float m_fMomFixMaxP;		//!< the largest since ResetTrace
+	//! ENERGY BUDGET (with the momentum budget): the explicit velocity-product terms make energy when joints spin
+	//! fast (a spine joint at 20 rad/s: NaN in 20 steps, no damping; a soldier hit by a car flailed at the speed
+	//! clamps for 9 s). The kinetic energy may only grow by the work the forces did this step; the excess comes
+	//! out of the INTERNAL motion (joint rates; momentum put back through the root). Never adds energy.
+	//! fs_ref.Sim(energy_fix) the same (2026-12-08)
+	bool m_bEnergyFix = true;
+	protected float m_fEnTarget;	//!< kinetic energy allowed after this step (J)
+	float m_fEnFix;				//!< last step's energy taken out (J) - diagnostic
+	float m_fEnFixMax;			//!< the largest since ResetTrace
+	protected ref array<vector> m_aKR0 = {};	//!< scratch kinematics (rows of R, origin, velocity) for the budget
+	protected ref array<vector> m_aKR1 = {};
+	protected ref array<vector> m_aKR2 = {};
+	protected ref array<vector> m_aKP = {};
+	protected ref array<vector> m_aKVw = {};
+	protected ref array<vector> m_aKVl = {};
 
 	// -- 3x3 / vector helpers (rows) ---------------------------------------------------------------------
 	static vector MV(vector M[3], vector v)
@@ -1855,7 +1884,7 @@ class ARAG_FsRagdoll
 					float vnw = vector.Dot(vrel, wn);
 					vector vtw = vrel - wn * vnw;
 					float vtnw = vtw.Length();
-					vnw = Math.Clamp(vnw, -15, 15);
+					vnw = Math.Clamp(vnw, -ARAG_FsWorld.s_fMaxSurfaceSpeed, ARAG_FsWorld.s_fMaxSurfaceSpeed);	// (was 15: a faster car outran its plane)
 					// softer and better damped than the ground (planes refreshed once a frame, mesh normals vary)
 					float fnw = Math.Clamp(WORLD_K * m_fKn * (dw - h * vnw) - WORLD_C * m_fCn * vnw, 0, 8000);
 					// friction: stick / slip as the ground's, relative to the object
@@ -2246,6 +2275,8 @@ class ARAG_FsRagdoll
 	{
 		float h = m_fH;
 		int n = m_aL.Count();
+		if (m_bMomentumFix)
+			MomentumTarget();
 		// contact forces as solved: friction anchors, logged force
 		m_vForce = vector.Zero;
 		m_iTrG = 0;
@@ -2358,14 +2389,275 @@ class ARAG_FsRagdoll
 			else
 				lm.m_fAng = lm.m_fAng + lm.m_vQd[0] * h;
 		}
+		if (m_bMomentumFix)
+		{
+			ProjectMomentum();
+			if (m_bEnergyFix)
+				ProjectEnergy();
+		}
 		ClampSpeeds();
 		if (m_Rec)
 			RecordRow();
 	}
 
+	//! MOMENTUM BUDGET, before the integration (the accepted solve's velocities and accelerations, link coords): the
+	//! momenta now and their rates - the sum of m a_com and of the links' angular rates (Newton-Euler: the joint
+	//! forces cancel). The self-collision forces stay in: each pair is implicit against a fixed partner, so its
+	//! two sides do not cancel exactly, and correcting that as one rigid motion put energy in at landings - the
+	//! budget removes only the integrator's drift (symmetric pairs: later). Gravity enters as the fake +g base
+	//! acceleration: real accelerations are the solved ones minus g up
+	protected void MomentumTarget()
+	{
+		float h = m_fH;
+		vector gup = Vector(0, G, 0);
+		float mt = 0;
+		vector com = vector.Zero;
+		foreach (ARAG_FsLink l0 : m_aL)
+		{
+			com = com + (l0.m_vP + MV(l0.m_R, l0.m_vCom)) * l0.m_fMass;
+			mt += l0.m_fMass;
+		}
+		if (mt <= 0)
+			return;
+		com = com / mt;
+		vector P = vector.Zero;
+		vector L = vector.Zero;
+		vector F = vector.Zero;
+		vector T = vector.Zero;
+		foreach (ARAG_FsLink l : m_aL)
+		{
+			vector rc = l.m_vCom;
+			vector w = l.m_vVw;
+			vector vc = l.m_vVl + Cr(w, rc);
+			vector acl = l.m_vAl + Cr(l.m_vAw, rc) + Cr(w, vc);
+			vector r = l.m_vP + MV(l.m_R, rc) - com;
+			vector v = MV(l.m_R, vc) * l.m_fMass;
+			vector a = (MV(l.m_R, acl) - gup) * l.m_fMass;
+			vector iw = MV(l.m_Ic, w);
+			P = P + v;
+			F = F + a;
+			L = L + Cr(r, v) + MV(l.m_R, iw);
+			T = T + Cr(r, a) + MV(l.m_R, MV(l.m_Ic, l.m_vAw) + Cr(w, iw));
+		}
+		m_vMomP = P + F * h;
+		m_vMomL = L + T * h;
+		if (!m_bEnergyFix)
+			return;
+		// ENERGY BUDGET: the work the forces did = h x sum over links of v_mid . f, f = I a + v x* I v (the net force
+		// on the link as solved, real accelerations); v_mid at this configuration with the mean of the old and new
+		// joint rates - joint constraint forces do no work and drop out, the velocity-product terms are not counted
+		int n = m_aL.Count();
+		m_aKVw.Resize(n);
+		m_aKVl.Resize(n);
+		float E0 = 0;
+		float Wk = 0;
+		for (int i = 0; i < n; i++)
+		{
+			ARAG_FsLink lk = m_aL[i];
+			vector v1w;
+			vector v1l;
+			if (lk.m_iType == 0)
+			{
+				v1w = lk.m_vQd + lk.m_vQdd * h;
+				v1l = lk.m_vQdL + lk.m_vQddL * h;
+			}
+			else
+			{
+				vector vjw;
+				if (lk.m_iType == 1)
+					vjw = lk.m_vQd + lk.m_vQdd * h;
+				else
+					vjw = lk.m_vAxis * (lk.m_vQd[0] + lk.m_vQdd[0] * h);
+				int par = lk.m_iParent;
+				v1w = MV(lk.m_E, m_aKVw[par]) + vjw;
+				v1l = MV(lk.m_E, m_aKVl[par] - Cr(lk.m_vTree, m_aKVw[par]));
+			}
+			m_aKVw[i] = v1w;
+			m_aKVl[i] = v1l;
+			vector w0 = lk.m_vVw;
+			vector vl0 = lk.m_vVl;
+			// I v0 and v0 x* I v0 (as pass 1)
+			vector ivn = MV(lk.m_I0, w0) + MV(lk.m_I1, vl0);
+			vector ivf = MtV(lk.m_I1, w0) + MV(lk.m_I2, vl0);
+			vector pn = Cr(w0, ivn) + Cr(vl0, ivf);
+			vector pf = Cr(w0, ivf);
+			// I a (real: minus the fake +g)
+			vector aw = lk.m_vAw;
+			vector al = lk.m_vAl - MtV(lk.m_R, gup);
+			vector ian = MV(lk.m_I0, aw) + MV(lk.m_I1, al);
+			vector iaf = MtV(lk.m_I1, aw) + MV(lk.m_I2, al);
+			vector fn = ian + pn;
+			vector ff = iaf + pf;
+			Wk += 0.5 * (vector.Dot(w0 + v1w, fn) + vector.Dot(vl0 + v1l, ff));
+			E0 += 0.5 * (vector.Dot(w0, ivn) + vector.Dot(vl0, ivf));
+		}
+		m_fEnTarget = E0 + h * Wk;
+	}
+
+	//! the NEW state (after the integration), in scratch - the links' frames stay those of the solve, as the rest of
+	//! the game expects after a Step: momenta (L about the centre of mass), composite inertia about it, kinetic
+	//! energy. Returns the total mass
+	protected float MeasureState(out vector P, out vector L, out vector com, out vector Ic[3], out float E)
+	{
+		int n = m_aL.Count();
+		m_aKR0.Resize(n);
+		m_aKR1.Resize(n);
+		m_aKR2.Resize(n);
+		m_aKP.Resize(n);
+		m_aKVw.Resize(n);
+		m_aKVl.Resize(n);
+		float mt = 0;
+		com = vector.Zero;
+		for (int i = 0; i < n; i++)
+		{
+			ARAG_FsLink l = m_aL[i];
+			vector R[3];
+			if (l.m_iType == 0)
+			{
+				QRot(l.m_Q, R);
+				m_aKP[i] = l.m_vPos;
+				m_aKVw[i] = l.m_vQd;
+				m_aKVl[i] = l.m_vQdL;
+			}
+			else
+			{
+				int par = l.m_iParent;
+				vector Rp[3];
+				Rp[0] = m_aKR0[par];
+				Rp[1] = m_aKR1[par];
+				Rp[2] = m_aKR2[par];
+				vector Rq[3];
+				vector vJw;
+				if (l.m_iType == 1)
+				{
+					QRot(l.m_Q, Rq);
+					vJw = l.m_vQd;
+				}
+				else
+				{
+					AxisRot(l.m_vAxis, l.m_fAng, Rq);
+					vJw = l.m_vAxis * l.m_vQd[0];
+				}
+				vector Rj[3];
+				Mul(l.m_Rr, Rq, Rj);
+				Mul(Rp, Rj, R);
+				m_aKP[i] = m_aKP[par] + MV(Rp, l.m_vTree);
+				// v = X v_p + vJ (E = Rj^T)
+				m_aKVw[i] = MtV(Rj, m_aKVw[par]) + vJw;
+				m_aKVl[i] = MtV(Rj, m_aKVl[par] - Cr(l.m_vTree, m_aKVw[par]));
+			}
+			m_aKR0[i] = R[0];
+			m_aKR1[i] = R[1];
+			m_aKR2[i] = R[2];
+			com = com + (m_aKP[i] + MV(R, l.m_vCom)) * l.m_fMass;
+			mt += l.m_fMass;
+		}
+		P = vector.Zero;
+		L = vector.Zero;
+		E = 0;
+		Ic[0] = vector.Zero;
+		Ic[1] = vector.Zero;
+		Ic[2] = vector.Zero;
+		if (mt <= 0)
+			return 0;
+		com = com / mt;
+		for (int k = 0; k < n; k++)
+		{
+			ARAG_FsLink lk = m_aL[k];
+			vector Rk[3];
+			Rk[0] = m_aKR0[k];
+			Rk[1] = m_aKR1[k];
+			Rk[2] = m_aKR2[k];
+			vector rc = lk.m_vCom;
+			vector w = m_aKVw[k];
+			vector vl = m_aKVl[k];
+			vector r = m_aKP[k] + MV(Rk, rc) - com;
+			vector v = MV(Rk, vl + Cr(w, rc)) * lk.m_fMass;
+			P = P + v;
+			L = L + Cr(r, v) + MV(Rk, MV(lk.m_Ic, w));
+			vector ivn = MV(lk.m_I0, w) + MV(lk.m_I1, vl);
+			vector ivf = MtV(lk.m_I1, w) + MV(lk.m_I2, vl);
+			E += 0.5 * (vector.Dot(w, ivn) + vector.Dot(vl, ivf));
+			// composite inertia about the COM: R Ic R^T + m (|r|^2 1 - r r^T)
+			vector RI[3];
+			Mul(Rk, lk.m_Ic, RI);
+			vector Iw[3];
+			MulBT(RI, Rk, Iw);
+			float rr = vector.Dot(r, r);
+			for (int a = 0; a < 3; a++)
+			{
+				vector e = vector.Zero;
+				e[a] = rr;
+				Ic[a] = Ic[a] + Iw[a] + (e - r * r[a]) * lk.m_fMass;
+			}
+		}
+		return mt;
+	}
+
+	//! after the integration: the new state's momenta against the budget; the difference goes back as one rigid
+	//! motion of the whole body - a spin about the centre of mass and a drift - via the root
+	protected void ProjectMomentum()
+	{
+		vector P;
+		vector L;
+		vector com;
+		vector Ic[3];
+		float E;
+		float mt = MeasureState(P, L, com, Ic, E);
+		if (mt <= 0)
+			return;
+		vector dP = m_vMomP - P;
+		vector dL = m_vMomL - L;
+		m_fMomFixP = dP.Length();
+		m_fMomFixL = dL.Length();
+		m_fMomFixMaxP = Math.Max(m_fMomFixMaxP, m_fMomFixP);
+		if (!(m_fMomFixP == m_fMomFixP) || !(m_fMomFixL == m_fMomFixL))
+			return;		// a broken step: the clamps' business
+		vector Ici[3];
+		Inv3(Ic, Ici);
+		vector dw = MV(Ici, dL);
+		vector dv = dP / mt;
+		ARAG_FsLink rt = m_aL[0];
+		vector R0[3];
+		R0[0] = m_aKR0[0];
+		R0[1] = m_aKR1[0];
+		R0[2] = m_aKR2[0];
+		// root spin and origin velocity are in its own coords
+		rt.m_vQd = rt.m_vQd + MtV(R0, dw);
+		rt.m_vQdL = rt.m_vQdL + MtV(R0, dv + Cr(dw, m_aKP[0] - com));
+	}
+
+	//! after the momentum projection: kinetic energy above the work budget was made by the integration - taken out
+	//! of the INTERNAL motion. Internal energy (beyond the rigid part P^2 / 2M + L Ic^-1 L / 2) scales with the
+	//! square of the joint rates; then the momenta are put back through the root. Never adds energy
+	protected void ProjectEnergy()
+	{
+		m_fEnFix = 0;
+		vector P;
+		vector L;
+		vector com;
+		vector Ic[3];
+		float E;
+		float mt = MeasureState(P, L, com, Ic, E);
+		if (mt <= 0 || !(E == E) || E <= m_fEnTarget * 1.001 + 0.01)
+			return;
+		vector Ici[3];
+		Inv3(Ic, Ici);
+		float erig = 0.5 * vector.Dot(m_vMomP, m_vMomP) / mt + 0.5 * vector.Dot(m_vMomL, MV(Ici, m_vMomL));
+		float eint = E - erig;
+		if (eint <= 0.000000001)
+			return;
+		float sc = Math.Sqrt(Math.Max(m_fEnTarget - erig, 0) / eint);
+		m_fEnFix = E - m_fEnTarget;
+		m_fEnFixMax = Math.Max(m_fEnFixMax, m_fEnFix);
+		for (int i = 1; i < m_aL.Count(); i++)
+			m_aL[i].m_vQd = m_aL[i].m_vQd * sc;
+		ProjectMomentum();
+	}
+
 	//! BACKSTOP: no link spins or moves faster than a body ever could (a bad step can't grow into NaN)
 	static const float MAX_JOINT_RATE = 60;	//!< rad/s
-	static const float MAX_ROOT_SPEED = 40;	//!< m/s
+	static const float MAX_ROOT_SPEED = 100;	//!< m/s (a long fall reaches 50+, a fast helicopter 80)
 	static const float MAX_ROOT_SPIN = 40;	//!< rad/s
 	int m_iClamped;
 	protected void ClampSpeeds()

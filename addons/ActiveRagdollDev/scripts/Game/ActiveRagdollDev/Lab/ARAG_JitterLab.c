@@ -631,6 +631,8 @@ class ARAG_JitterLab
 		m_Fs.m_fCt = JobF("c_t", 2000);
 		m_Fs.m_fMu = JobF("mu", 1);
 		m_Fs.m_bExactCoulomb = JobF("lagged", 0) == 0;	// the old lagged friction law, for comparison
+		m_Fs.m_bMomentumFix = JobF("nomomfix", 0) == 0;	// without the momentum budget, for comparison
+		m_Fs.m_bEnergyFix = JobF("noenfix", 0) == 0;	// without the energy budget, for comparison
 		m_Fs.m_fH = 1.0 / Math.Max(JobF("fs_hz", 60), 1);
 		m_Fs.m_fLinDamp = JobF("lin_damp", 0.05);
 		m_Fs.m_fAngDamp = JobF("ang_damp", 0.85);

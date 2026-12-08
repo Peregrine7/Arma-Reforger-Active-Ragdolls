@@ -197,7 +197,8 @@ def build_20body(dt=np.float32, foot_mass=1.1, scale_upper=1.0):
 class Sim:
     def __init__(self, links, dt=np.float32, h=1 / 60, k_n=2e5, c_n=3000.0, k_t=1e5, c_t=2000.0, mu=1.0, skin=0.003,
                  ground_y=0.0, base_kd=2.0, lim_kp=1500.0, lim_kd=60.0, lim_band=0.0, lin_damp=0.05, ang_damp=0.85,
-                 joint_damp=True, self_k=50000.0, self_c=600.0, lim_soft=None, lim_bandw=None, coulomb='lagged'):
+                 joint_damp=True, self_k=50000.0, self_c=600.0, lim_soft=None, lim_bandw=None, coulomb='lagged',
+                 momentum_fix=True, energy_fix=True):
         import fs_joints
         # FRICTION LAW. 'lagged' (the old one, training until now): a slipping contact's drag is sized from the
         # normal force of the step before (first touch: the predicted spring force) - after impacts several times
@@ -206,6 +207,17 @@ class Sim:
         # pulling gets no friction, one whose slide the friction would reverse within the step sticks (a re-solve
         # of that step, rare). The game's ARAG_FsRagdoll since 2026-12-08.
         self.coulomb = coulomb
+        # MOMENTUM BUDGET: semi-implicit Euler in joint coordinates is not momentum-conserving (a fast-spinning
+        # body gains speed by itself: ~(h w)^2 / 2 a step; a joint slamming its limit kicks the whole body), and the
+        # self-collision pairs are each solved against a fixed partner (their pushes do not cancel). After each
+        # step the error is projected out: total linear and angular momentum change by the EXTERNAL wrench of the
+        # solve only (contacts, gravity, damping, pushes; the pair forces are internal), as one rigid motion of
+        # the whole body through the root. The game's ARAG_FsRagdoll the same (2026-12-08)
+        self.momentum_fix = momentum_fix
+        # ENERGY BUDGET (with the momentum budget): the explicit velocity-product terms make energy when joints spin
+        # fast (a joint at 20 rad/s between pelvis and spine: NaN in 20 steps, no damping); the kinetic energy may
+        # only grow by the work the forces did - the excess comes out of the internal motion
+        self.energy_fix = energy_fix
         self.nofric, self.stick_now, self.slip_now = set(), set(), {}
         self.coulomb_redos = 0
         self.lim_soft = float(fs_joints.K_SOFT if lim_soft is None else lim_soft)
@@ -549,6 +561,59 @@ class Sim:
             ap = X[i] @ (a0 if l.parent < 0 else a[l.parent]) + c[i]
             qdd[i] = Dinv[i] @ (u[i] - W[i] @ ap)
             a[i] = ap + Ss[i] @ qdd[i]
+        if self.momentum_fix:
+            # MOMENTUM BUDGET: P, L (about the COM) now, and their rates from the solve: sum of m a_com (Newton-
+            # Euler: joint forces cancel). The self-collision forces stay in: each pair is implicit against a
+            # fixed partner, so its two sides do not cancel exactly; correcting that as one rigid motion put
+            # energy in at landings. The budget removes only the integrator's drift (symmetric pairs: later)
+            mtot = 0.0
+            xs, vs, acs = [], [], []
+            for i, l in enumerate(L):
+                rc = l.com.astype(np.float64)
+                w = v[i][:3].astype(np.float64)
+                vo = v[i][3:].astype(np.float64)
+                al = a[i][:3].astype(np.float64)
+                ao = a[i][3:].astype(np.float64)
+                vc = vo + np.cross(w, rc)
+                acl = ao + np.cross(al, rc) + np.cross(w, vc)
+                xs.append(P[i] + R[i] @ rc)
+                vs.append(R[i] @ vc)
+                acs.append(R[i] @ acl - gup)
+                mtot += float(l.mass)
+            ms = np.array([float(l.mass) for l in L])
+            xs, vs, acs = np.array(xs), np.array(vs), np.array(acs)
+            com = (ms[:, None] * xs).sum(0) / mtot
+            F = (ms[:, None] * acs).sum(0)
+            Lc = np.zeros(3)
+            T = np.zeros(3)
+            for i, l in enumerate(L):
+                Ic = l.Ic.astype(np.float64)
+                w = v[i][:3].astype(np.float64)
+                al = a[i][:3].astype(np.float64)
+                rr = xs[i] - com
+                Lc += np.cross(rr, ms[i] * vs[i]) + R[i] @ (Ic @ w)
+                T += np.cross(rr, ms[i] * acs[i]) + R[i] @ (Ic @ al + np.cross(w, Ic @ w))
+            P0 = (ms[:, None] * vs).sum(0)
+            self._mom_target = (P0 + float(h) * F, Lc + float(h) * T, ms, mtot)
+            # ENERGY BUDGET: the kinetic energy may grow only by the work the forces did this step - sum over links
+            # of v_mid . f, f = I a + v x* I v (the net force on the link as solved, real accelerations), v_mid at
+            # this configuration with the mean of the old and new joint rates: the joint constraint forces do no
+            # work and drop out; the velocity-product terms (no work in reality, explicit here) are not counted
+            E0 = 0.0
+            Wk = 0.0
+            v1 = [None] * n
+            for i, l in enumerate(L):
+                qd1 = (self.qd[i] + h * qdd[i]).astype(np.float64)
+                vj = Ss[i].astype(np.float64) @ qd1
+                v1[i] = vj if l.jtype == 'free' else X[i].astype(np.float64) @ v1[l.parent] + vj
+                v0 = v[i].astype(np.float64)
+                I6 = self.I[i].astype(np.float64)
+                ar = a[i].astype(np.float64).copy()
+                ar[3:] -= R[i].T @ gup
+                f = I6 @ ar + crf(v0) @ I6 @ v0
+                Wk += 0.5 * (v0 + v1[i]) @ f
+                E0 += 0.5 * v0 @ I6 @ v0
+            self._en_target = E0 + float(h) * Wk
         # contact forces as solved (for friction caps, logging)
         Fsum = np.zeros(3, dtype=dt)
         self.link_fn = {}
@@ -621,7 +686,78 @@ class Sim:
                 self.q[i] = (qq / np.linalg.norm(qq)).astype(dt)
             else:
                 self.q[i] = dt(self.q[i] + h * self.qd[i][0])
+        if self.momentum_fix:
+            self._project_momentum()
+            if self.energy_fix:
+                self._project_energy()
         self.R, self.P = R, P
+
+    def _kin(self):
+        L = self.L
+        n = len(L)
+        Rk, Pk, vk = [None] * n, [None] * n, [None] * n
+        for i, l in enumerate(L):
+            if l.jtype == 'free':
+                quat, pos = self.q[i]
+                Rk[i] = qrot(quat).astype(np.float64)
+                Pk[i] = pos.astype(np.float64)
+                vk[i] = self.qd[i].astype(np.float64)
+            else:
+                Rj = self.rr[i] @ (qrot(self.q[i]) if l.jtype == 'ball' else axis_rot(l.axis, self.q[i], self.dt))
+                Rk[i] = Rk[l.parent] @ Rj
+                Pk[i] = Pk[l.parent] + Rk[l.parent] @ self.rtree[i]
+                vk[i] = Xmat(Rj.T, self.rtree[i]) @ vk[l.parent] + self.S(l) @ self.qd[i]
+        return Rk, Pk, vk
+
+    def _momenta(self):
+        Rk, Pk, vk = self._kin()
+        ms = self._mom_target[2]
+        xs, vs = [], []
+        for i, l in enumerate(self.L):
+            rc = l.com.astype(np.float64)
+            xs.append(Pk[i] + Rk[i] @ rc)
+            vs.append(Rk[i] @ (vk[i][3:] + np.cross(vk[i][:3], rc)))
+        xs, vs = np.array(xs), np.array(vs)
+        com = (ms[:, None] * xs).sum(0) / ms.sum()
+        Lc = np.zeros(3)
+        Icomp = np.zeros((3, 3))
+        for i, l in enumerate(self.L):
+            rr = xs[i] - com
+            Iw = Rk[i] @ l.Ic.astype(np.float64) @ Rk[i].T
+            Lc += np.cross(rr, ms[i] * vs[i]) + Rk[i] @ (l.Ic.astype(np.float64) @ vk[i][:3])
+            Icomp += Iw + ms[i] * (np.dot(rr, rr) * np.eye(3) - np.outer(rr, rr))
+        return (ms[:, None] * vs).sum(0), Lc, com, Icomp, Rk[0], Pk[0]
+
+    def _project_energy(self):
+        """the kinetic energy above the work budget was made by the integration: taken out of the INTERNAL motion
+        (the joint rates; momentum is then put back through the root). Internal energy (the kinetic energy beyond
+        the rigid part P^2 / 2M + L Ic^-1 L / 2) scales with the square of the joint rates. Never adds energy"""
+        Pt, Lt, ms, mtot = self._mom_target
+        P1, L1, com, Icomp, R0, p0 = self._momenta()
+        Rk, Pk, vk = self._kin()
+        E1 = sum(0.5 * vk[i] @ self.I[i].astype(np.float64) @ vk[i] for i in range(len(self.L)))
+        Erig = 0.5 * float(Pt @ Pt) / mtot + 0.5 * float(Lt @ np.linalg.solve(Icomp, Lt))
+        Eint = E1 - Erig
+        Eallow = self._en_target - Erig
+        self.en_fix_last = 0.0
+        if not (np.isfinite(Eint) and np.isfinite(Eallow)) or Eint <= 1e-9 or E1 <= self._en_target * 1.001 + 0.01:
+            return
+        sc = float(np.sqrt(max(Eallow, 0.0) / Eint))
+        self.en_fix_last = E1 - self._en_target
+        for i, l in enumerate(self.L):
+            if l.jtype != 'free':
+                self.qd[i] = (self.qd[i] * sc).astype(self.dt)
+        self._project_momentum()
+
+    def _project_momentum(self):
+        Pt, Lt, ms, mtot = self._mom_target
+        P1, L1, com, Icomp, R0, p0 = self._momenta()
+        dv = (Pt - P1) / mtot
+        dw = np.linalg.solve(Icomp, Lt - L1)
+        # a rigid motion of the whole body: spin dw about the COM, plus dv; the root carries it
+        vroot = dv + np.cross(dw, p0 - com)
+        self.qd[0] = (self.qd[0] + np.concatenate([R0.T @ dw, R0.T @ vroot])).astype(self.dt)
+        self.mom_fix_last = (float(np.linalg.norm(Pt - P1)), float(np.linalg.norm(Lt - L1)))
 
     def world_points(self):
         """every link's COM, world"""

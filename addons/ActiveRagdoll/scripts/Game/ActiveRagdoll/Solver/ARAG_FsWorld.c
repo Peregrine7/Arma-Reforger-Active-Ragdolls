@@ -38,7 +38,7 @@ class ARAG_FsWorld
 	static float s_fPlaneLife = 30.0;	//!< s: a safety net only - refreshed by the engine at least this often (solver time)
 	static float s_fGuessLife = 0.15;	//!< s: a plane the ray could not confirm (the proxy itself inside) lasts this long
 	static float s_fLightKg = 20;		//!< dynamic objects lighter than this are ignored (rifles, helmets, cans)
-	static float s_fMaxSurfaceSpeed = 25;	//!< m/s, a contact surface faster than this is treated as this fast
+	static float s_fMaxSurfaceSpeed = 60;	//!< m/s, a contact surface faster than this is treated as this fast (a 160 km/h heli is 44)
 	static const int MAX_PLANES = 8;	//!< per link
 
 	//! finite and not absurd
@@ -72,6 +72,7 @@ class ARAG_FsWorld
 	protected ref array<IEntity> m_aPe = {};
 	protected ref array<float> m_aPt = {};
 	protected ref array<bool> m_aPv = {};	//!< confirmed by a ray (else a guess, short-lived)
+	protected ref array<float> m_aPb = {};	//!< m: how far behind this (moving) wall a sphere may be - the most it ever allowed
 	protected float m_fClock;
 	protected IEntity m_eOnly;			//!< the ray's one object			//!< s: the solver's own time (planes age with it, not the game's)
 
@@ -130,6 +131,37 @@ class ARAG_FsWorld
 		return Wanted(e);
 	}
 
+	//! MOVING OBJECTS (a car, a heli): their contacts come a step late and a frame moves them far (15 m/s = 25 cm),
+	//! so a part is often well INSIDE before its plane exists. A wall of a moving object keeps a sphere this many
+	//! seconds' worth of their closing speed behind it (else the plane was ignored, dropped, and he stayed inside
+	//! the car - its proxies then shoved the car up from inside). The way out of such a surface is the way it moves
+	static float s_fMoveLag = 0.06;		//!< s (about 3 frames at 60 Hz)
+	static float s_fMoveOrient = 2.0;
+	static float s_fGuessMatch = 0.5;	//!< m: a guess faces the way the same object's confirmed planes within this face	//!< m/s closing speed from which the normal faces the way the object moves
+
+	//! link li's centre-of-mass velocity (world)
+	vector LinkVel(int li)
+	{
+		ARAG_FsLink l = m_Fs.m_aL[li];
+		return ARAG_FsRagdoll.MV(l.m_R, l.m_vVl + ARAG_FsRagdoll.Cr(l.m_vVw, l.m_vCom));
+	}
+
+	//! object e's velocity at p relative to link li (zero for a static object), capped at s_fMaxSurfaceSpeed
+	vector Closing(IEntity e, vector p, int li)
+	{
+		if (!e)
+			return vector.Zero;
+		Physics ph = e.GetPhysics();
+		if (!ph || !ph.IsDynamic())
+			return vector.Zero;
+		vector vo = ph.GetVelocityAt(p);
+		if (!Sane(vo, 1e4))
+			return vector.Zero;
+		if (vo.Length() > s_fMaxSurfaceSpeed)
+			vo = vo.Normalized() * s_fMaxSurfaceSpeed;
+		return vo - LinkVel(li);
+	}
+
 	static float s_fUnderFloor = 0.25;	//!< m: a link this far below a floor-like plane is really under it
 	static const float RAY_OUT = 0.3;	//!< m: the confirming ray starts this far out along the normal
 	int m_iRays;						//!< confirming rays cast / confirmed (diagnostic)
@@ -140,10 +172,30 @@ class ARAG_FsWorld
 	//! keeps the proxy out of things) through the contact point - where it meets the object is the surface, its
 	//! normal (facing the proxy) the way out. If the proxy is itself inside (a deep start) the ray cannot tell: the
 	//! engine's normal is used (floor-like = up unless the link is clearly underneath) as a short-lived guess
+	int m_iDynLog;		//!< DIAGNOSTIC: contacts with moving objects logged (the first few per ragdoll)
+
+	//! DIAGNOSTIC (stuck in a car, no planes in the trace): a contact with a moving object, what became of it
+	protected void LogDynContact(int li, IEntity other, Contact contact, string what)
+	{
+		if (m_iDynLog >= 20 || !other)
+			return;
+		Physics ph = other.GetPhysics();
+		if (!ph || !ph.IsDynamic())
+			return;
+		m_iDynLog++;
+		ARAG_Log.L(string.Format("[ActiveRagdoll][world] contact %1: link %2 with %3 (root %4, %5 kg, %6 m/s) at %7, engine normal %8 -> %9", m_iDynLog, li, other,
+			other.GetRootParent(), ph.GetMass(), ph.GetVelocity().Length(), contact.Position, contact.Normal, what), LogLevel.WARNING);
+	}
+
 	void OnContact(int li, IEntity proxy, IEntity other, Contact contact)
 	{
-		if (!m_Fs || li < 0 || li >= m_Fs.m_aL.Count() || !Wanted(other))
+		if (!m_Fs || li < 0 || li >= m_Fs.m_aL.Count())
 			return;
+		if (!Wanted(other))
+		{
+			LogDynContact(li, other, contact, "NOT WANTED (filtered)");
+			return;
+		}
 		vector p = contact.Position;
 		vector n = contact.Normal;
 		if (!Sane(p, 1e6) || !Sane(n, 2) || n.LengthSq() < 1e-6)
@@ -172,6 +224,10 @@ class ARAG_FsWorld
 		// MEASURE it: along the contact's normal line, from RAY_OUT on the proxy's side (the proxy's own origin can
 		// sit at or under the floor: a foot, a body lying flat) to just past the contact
 		bool ok = false;
+		string guessHow = "ray";
+		// a MOVING object's wall: the way out is the way it moves (the proxy may already be inside it)
+		vector vcl = Closing(other, p, li);
+		bool movingWall = Math.AbsFloat(n[1]) <= 0.7 && vcl.Length() > s_fMoveOrient && Math.AbsFloat(vector.Dot(n, vcl.Normalized())) > 0.3;
 		if (proxy)
 		{
 			vector pside = proxy.GetOrigin();
@@ -185,6 +241,12 @@ class ARAG_FsWorld
 				ns = -n;
 			if (Math.AbsFloat(n[1]) > 0.7 && ns[1] < 0 && vector.Dot(lc - p, -ns) > -s_fUnderFloor)
 				ns = -ns;		// a floor: from above, unless the link is clearly underneath
+			if (movingWall)
+			{
+				ns = n;
+				if (vector.Dot(ns, vcl) < 0)
+					ns = -n;
+			}
 			vector a = p + ns * RAY_OUT;
 			{
 				vector b = p - ns * 0.15;
@@ -228,14 +290,61 @@ class ARAG_FsWorld
 				vector side = cw;
 				if (proxy)
 					side = proxy.GetOrigin();
-				if (vector.Dot(side - p, n) < 0)
+				if (movingWall)
+				{
+					if (vector.Dot(n, vcl) < 0)
+						n = -n;
+				}
+				else if (vector.Dot(side - p, n) < 0)
 					n = -n;
+			}
+			// THE SAME OBJECT'S CONFIRMED SURFACES decide which way a guess faces: a guess comes when his proxy is
+			// already inside, and the proxy's side then turned it INWARD (a car's bumper: three planes pushing him
+			// into the car against the ray-confirmed ones pushing out - held there, the car stopped like on a post).
+			// Else, for a moving object, the side away from its centre of mass
+			guessHow = "guess";
+			bool matched = false;
+			for (int g = 0; g < m_aPl.Count(); g++)
+			{
+				if (!m_aPv[g] || m_aPe[g] != other || vector.Distance(m_aPp[g], p) > s_fGuessMatch)
+					continue;
+				float al = vector.Dot(m_aPn[g], n);
+				if (Math.AbsFloat(al) < 0.5)
+					continue;
+				if (al < 0)
+				{
+					n = -n;
+					guessHow = "guess, FLIPPED to match a confirmed plane";
+				}
+				else
+					guessHow = "guess, matches a confirmed plane";
+				matched = true;
+				break;
+			}
+			Physics gph = other.GetPhysics();
+			if (!matched && gph && gph.IsDynamic())
+			{
+				vector outw = p - FromObj(other, gph.GetCenterOfMass(), true);
+				float ol = outw.Length();
+				if (ol > 0.05 && Math.AbsFloat(vector.Dot(n, outw)) > 0.15 * ol)
+				{
+					if (vector.Dot(n, outw) < 0)
+					{
+						n = -n;
+						guessHow = "guess, FLIPPED away from the object's centre";
+					}
+					else
+						guessHow = "guess, faces away from the object's centre";
+				}
 			}
 		}
 		if (Math.AbsFloat(n[1]) > 0.7)
 		{
 			if (!FloorSurfaceOk(li, other, p, n))
+			{
+				LogDynContact(li, other, contact, string.Format("floor-like %1 REJECTED (underside of a known floor)", n));
 				return;
+			}
 			// it may have removed planes: count this link's again
 			count = 0;
 			oldest = -1;
@@ -265,6 +374,7 @@ class ARAG_FsWorld
 			m_aPe.Insert(other);
 			m_aPt.Insert(now);
 			m_aPv.Insert(ok);
+			m_aPb.Insert(0);
 			at = m_aPl.Count() - 1;
 		}
 		m_aPl[at] = li;
@@ -275,6 +385,8 @@ class ARAG_FsWorld
 		m_aPe[at] = other;
 		m_aPt[at] = now;
 		m_aPv[at] = ok;
+		m_aPb[at] = 0;	// a new surface (a known one returned above)
+		LogDynContact(li, other, contact, string.Format("NEW plane at %1 normal %2 (%3, moving wall %4, closing %5 m/s)", p, n, guessHow, movingWall, vcl.Length()));
 	}
 
 	//! a HORIZONTAL surface (p, n) of object e for link li: is it a floor we may use? Not if this object already has
@@ -333,6 +445,7 @@ class ARAG_FsWorld
 		m_aPe.Remove(k);
 		m_aPt.Remove(k);
 		m_aPv.Remove(k);
+		m_aPb.Remove(k);
 	}
 
 	//! DIAGNOSTIC: what link li's spheres stand on (world planes: confirmed / guessed; the ground)
@@ -414,6 +527,7 @@ class ARAG_FsWorld
 				m_aPpL.Remove(e);
 				m_aPnL.Remove(e);
 				m_aPv.Remove(e);
+				m_aPb.Remove(e);
 				m_aPe.Remove(e);
 				m_aPt.Remove(e);
 			}
@@ -522,7 +636,14 @@ class ARAG_FsWorld
 		vector pn = m_aPn[k];
 		if (Math.AbsFloat(pn[1]) > 0.7)
 			return true;		// a floor / ceiling: any depth
-		return h >= -s_fBehindWall * r;
+		float behind = s_fBehindWall * r;
+		vector vcl = Closing(m_aPe[k], m_aPp[k], m_aPl[k]);
+		float closing = vector.Dot(vcl, pn);
+		if (closing > 0)
+			m_aPb[k] = Math.Max(m_aPb[k], closing * s_fMoveLag + r);	// a moving wall: he can be this far in
+		// (kept while the plane lives: matched to the car's speed he is still inside, pushed out at the depenetration speed)
+		behind = Math.Max(behind, m_aPb[k]);
+		return h >= -behind;
 	}
 
 	//! some sphere of plane k's link is within gap of it (and over it)
@@ -580,6 +701,7 @@ class ARAG_FsWorld
 		m_aPpL.Clear();
 		m_aPnL.Clear();
 		m_aPv.Clear();
+		m_aPb.Clear();
 		m_aPe.Clear();
 		m_aPt.Clear();
 		m_Fs = null;

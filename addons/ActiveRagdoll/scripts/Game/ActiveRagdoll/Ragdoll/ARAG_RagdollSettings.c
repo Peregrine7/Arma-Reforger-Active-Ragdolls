@@ -18,6 +18,10 @@ class ARAG_RagdollSettings
 	//! bones, so the colliders (bones on that body) are where he is drawn. Off: his physics is out of the world
 	//! (NONE) and his entity follows our pelvis - colliders stay upright at the take-over
 	static bool s_bHitCollidersFollow = true;
+	//! RE-SEAT: the engine culls his mesh and picks its LOD from his ENTITY, not his bones. When our pose is this far
+	//! (m) or this turned (deg) from his pinned body, his entity (and body) is teleported onto our pose
+	static float s_fReseatDist = 0.3;
+	static float s_fReseatDeg = 20;
 	//! LYING HAND-BACK: our pose stays on his bones until the GAME's ragdoll has started (it starts from his bone
 	//! pose - cleared at once, that was the standing pose frozen at the take-over), at most this long
 	static float s_fHandOverMax = 1.0;

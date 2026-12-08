@@ -286,6 +286,13 @@ class ARAG_RagdollEntity : GenericEntity
 		return string.Format("%1 hit colliders kept, switched off:%2", nHit, off);
 	}
 	protected int m_iBodyFollowLog;
+	protected int m_iReseats;	//!< his pinned body re-added at our pose (the engine culls by his entity)
+	protected bool m_bReseatCheck;	//!< a re-seat happened last frame: check his body followed
+	protected vector m_vReseatTo;
+	protected int m_iVisFrames;	//!< LogVisibility (diagnostic)
+	protected vector m_aUpMat[4];	//!< the hand-back transform (Upright), applied again once his controller is back
+	protected bool m_bUpMat;
+	protected int m_iVisMissed;
 	protected vector m_aFreeEnt[4];		//!< pinned: his entity transform if it followed our pelvis (hand-back)
 	protected bool m_bFreeEnt;
 	// pending take-over of a game character (ReplaceCharacter)
@@ -1051,6 +1058,12 @@ class ARAG_RagdollEntity : GenericEntity
 				ARAG_Log.L(string.Format("[ActiveRagdoll] %1: his physics back to %2 (recorded at the take-over: %3), layers %4", ch, typename.EnumToString(SimulationState, back), typename.EnumToString(SimulationState, m_eSoldierSim), sp.GetInteractionLayer()), LogLevel.WARNING);
 			}
 			RestoreWeaponCollision();
+			// again, with his controller and physics back on (they may put him back where they last had him)
+			if (m_bUpMat)
+			{
+				MoveEntity(ch, m_aUpMat);
+				ARAG_Log.L(string.Format("[ActiveRagdoll] %1: hand-back at %2 (wanted %3)", ch, ch.GetOrigin(), m_aUpMat[3]), LogLevel.WARNING);
+			}
 			// the game's ragdoll flag can still be up while he wakes: our knockdown watch must not grab him again
 			ARAG_KnockWatch.Ignore(ch, ARAG_KnockWatch.IGNORE_AFTER);
 			if (lying)
@@ -1169,8 +1182,20 @@ class ARAG_RagdollEntity : GenericEntity
 		return no;
 	}
 
+	//! MOVE HIS ENTITY. A character ignores SetWorldTransform (in game his entity stayed at the take-over spot for
+	//! the whole ragdoll, 100+ m away: culled there, and woke up there); a game entity is moved with Teleport
+	protected static void MoveEntity(IEntity e, vector m[4])
+	{
+		BaseGameEntity be = BaseGameEntity.Cast(e);
+		if (be)
+			be.Teleport(m);
+		else
+			e.SetWorldTransform(m);
+	}
+
 	protected void Upright(IEntity ch)
 	{
+		m_bUpMat = false;
 		vector m[4];
 		ch.GetWorldTransform(m);
 		if (m_bFreeEnt)
@@ -1215,7 +1240,10 @@ class ARAG_RagdollEntity : GenericEntity
 		vector nm[4];
 		Math3D.DirectionAndUpMatrix(fwd, vector.Up, nm);
 		nm[3] = Vector(pw[0], gy, pw[2]);
-		ch.SetWorldTransform(nm);
+		MoveEntity(ch, nm);
+		for (int um = 0; um < 4; um++)
+			m_aUpMat[um] = nm[um];
+		m_bUpMat = true;
 		Physics ph = ch.GetPhysics();
 		if (ph)
 		{
@@ -2966,6 +2994,10 @@ class ARAG_RagdollEntity : GenericEntity
 				sp.ChangeSimulationState(SimulationState.COLLISION);
 				m_bSoldierKinematic = true;
 				m_bDriveSoldierPhysics = true;
+				m_iReseats = 0;
+				m_bReseatCheck = false;
+				m_iVisFrames = 0;
+				m_iVisMissed = 0;
 				frozen += string.Format(" collision (hit colliders follow him: entity pinned to his body; %1)", shapes);
 			}
 			else
@@ -2975,6 +3007,7 @@ class ARAG_RagdollEntity : GenericEntity
 			}
 		}
 		soldier.SetFlags(EntityFlags.ACTIVE, false);
+		soldier.SetFlags(EntityFlags.SET_RENDERED, false);	// IsRendered() for the VIS diagnostic
 		RecordSkin(soldier, "soldier", false);
 		ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] soldier used as skin (switched off:%2)", m_sTag, frozen), LogLevel.WARNING);
 		return true;
@@ -4113,6 +4146,7 @@ class ARAG_RagdollEntity : GenericEntity
 	//! STATUS TRACE: pelvis height / speed at 0.5, 1, 2, 3, 5, 10 s on our solver, and the moment he falls
 	protected float m_fFsTrNext;
 	protected vector m_vFsTr0;		//!< pelvis (local) at the start: the trace's distance travelled
+	protected int m_iBigFixLog;
 	protected void FsTrace(float dt)
 	{
 		vector pc = m_Fs.ComLocal(0);
@@ -4132,6 +4166,21 @@ class ARAG_RagdollEntity : GenericEntity
 			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] our solver t %2 s (%3): pelvis %4 m (start %5), speed %6 m/s, ground force %7 N", m_sTag, marks[m_iFsLog], mode, pc[1], m_fFsY0, v.Length(), m_Fs.m_vForce[1]), LogLevel.WARNING);
 			m_iFsLog++;
 		}
+		// BIG MOMENTUM FIX (a launch: 40 m/s up off a car, 3239 kg m/s): the step's contacts as it happened
+		if (m_Fs.m_fMomFixP > 300 && m_iBigFixLog < 10)
+		{
+			m_iBigFixLog++;
+			vector cvb = m_Fs.ComVelocity();
+			int planes = 0;
+			int touching = 0;
+			if (m_FsWorld)
+			{
+				planes = m_FsWorld.m_iPlanes;
+				touching = m_FsWorld.m_iTouching;
+			}
+			ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] BIG MOMENTUM FIX t %2: %3 kg m/s, %4 J trimmed | COM velocity now %5 | world %6 contacts N %7, planes %8, spheres touching %9", m_sTag, m_fFsT,
+				m_Fs.m_fMomFixP, m_Fs.m_fEnFix, cvb, m_Fs.m_iTrW, Math.Round(m_Fs.m_fTrWN), planes, string.Format("%1 | ground %2 N %3 | clamps %4", touching, m_Fs.m_iTrG, Math.Round(m_Fs.m_fTrGN), m_Fs.m_iClamped)), LogLevel.WARNING);
+		}
 		// CONTACT TRACE, first 2 s every 0.1 s: body speed (centre of mass, horizontal) and what the contacts do
 		if (m_fFsT <= 2.05 && m_fFsT >= m_fFsTrNext)
 		{
@@ -4139,7 +4188,7 @@ class ARAG_RagdollEntity : GenericEntity
 			vector cv = m_Fs.ComVelocity();
 			float ch = Vector(cv[0], 0, cv[2]).Length();
 			string trA = string.Format("[ActiveRagdoll][rag%1] contacts t %2: COM horiz %3 m/s, vy %4 | ground %5 (%6 slip) N %7 T %8", m_sTag, Math.Round(m_fFsT * 100) / 100, ch, cv[1], m_Fs.m_iTrG, m_Fs.m_iTrGSlip, Math.Round(m_Fs.m_fTrGN), Math.Round(m_Fs.m_fTrGT));
-			string trB = string.Format(" | world %1 (%2 slip) N %3 T %4 | redos %5 clamps %6 mu %7", m_Fs.m_iTrW, m_Fs.m_iTrWSlip, Math.Round(m_Fs.m_fTrWN), Math.Round(m_Fs.m_fTrWT), m_Fs.m_iCoulombRedos, m_Fs.m_iClamped, m_Fs.m_fMu);
+			string trB = string.Format(" | world %1 (%2 slip) N %3 T %4 | redos %5 clamps %6 mu %7 | fixed up to %8 kg m/s, %9 J", m_Fs.m_iTrW, m_Fs.m_iTrWSlip, Math.Round(m_Fs.m_fTrWN), Math.Round(m_Fs.m_fTrWT), m_Fs.m_iCoulombRedos, m_Fs.m_iClamped, m_Fs.m_fMu, Math.Round(m_Fs.m_fMomFixMaxP * 10) * 0.1, Math.Round(m_Fs.m_fEnFixMax));
 			float trD = Vector(pc[0] - m_vFsTr0[0], 0, pc[2] - m_vFsTr0[2]).Length();
 			ARAG_Log.V(trA + trB + string.Format(" | travelled %1 m | worst T/N %2 %3", trD, m_Fs.m_fTrRatio, m_Fs.m_sTrWorst), LogLevel.WARNING);
 			m_Fs.ResetTrace();
@@ -4497,6 +4546,47 @@ class ARAG_RagdollEntity : GenericEntity
 				// the game has his entity now: our pose on his bones relative to wherever it is
 				skin.GetWorldTransform(entMat);
 			}
+			if (!handOver && m_bDriveSoldierPhysics && skin == m_SkinSoldier && skin.GetPhysics())
+			{
+				// The engine culls and picks the LOD from his ENTITY (its transform and its model's standing box),
+				// not from his bones. Pinned at the take-over spot with our pose in his bones, he vanished when the
+				// camera looked at his body but away from his entity, drew a low LOD far from it, and past 60 m his
+				// Hips bone was rejected. RE-SEAT: his entity onto our pose (position and tilt) with Teleport - a
+				// character ignores SetWorldTransform, and so did his body when taken out of the world and put back.
+				// Checked on the next frame: if his body did not follow, UNPIN (his hit colliders leave the world, his
+				// entity still follows our pelvis)
+				Physics sph = skin.GetPhysics();
+				vector pinM[4];
+				sph.GetWorldTransform(pinM);
+				if (m_bReseatCheck)
+				{
+					m_bReseatCheck = false;
+					float miss = vector.Distance(pinM[3], m_vReseatTo);
+					if (miss > 0.05)
+					{
+						sph.ChangeSimulationState(SimulationState.NONE);
+						m_bDriveSoldierPhysics = false;
+						ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] RE-SEAT FAILED: his body stayed %2 m off the entity after %3 re-seats (body %4, wanted %5, entity now %6, parent %7) - UNPINNED: his hit colliders leave the world, his entity follows our pelvis", m_sTag,
+							miss, m_iReseats, pinM[3], m_vReseatTo, skin.GetOrigin(), skin.GetParent()), LogLevel.WARNING);
+					}
+					else if (m_iReseats == 1 || m_iReseats % 300 == 0)
+						ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] RE-SEAT: his body and entity follow our pose (%2 re-seats so far, last off by %3 m)", m_sTag,
+							m_iReseats, miss), LogLevel.WARNING);
+				}
+				if (m_bDriveSoldierPhysics && SaneMat(entMat, 1e5))
+				{
+					float away = vector.Distance(pinM[3], entMat[3]);
+					float tilt = Math.Acos(Math.Clamp(vector.Dot(pinM[1].Normalized(), entMat[1].Normalized()), -1, 1)) * Math.RAD2DEG;
+					float turn = Math.Acos(Math.Clamp(vector.Dot(pinM[2].Normalized(), entMat[2].Normalized()), -1, 1)) * Math.RAD2DEG;
+					if (away > ARAG_RagdollSettings.s_fReseatDist || Math.Max(tilt, turn) > ARAG_RagdollSettings.s_fReseatDeg)
+					{
+						MoveEntity(skin, entMat);	// (Teleport: his body should come along)
+						m_iReseats++;
+						m_vReseatTo = entMat[3];
+						m_bReseatCheck = true;
+					}
+				}
+			}
 			bool pinned = !handOver && m_bDriveSoldierPhysics && skin == m_SkinSoldier && skin.GetPhysics();
 			if (pinned && SaneMat(entMat, 1e5))
 			{
@@ -4505,7 +4595,7 @@ class ARAG_RagdollEntity : GenericEntity
 					m_aFreeEnt[fm] = entMat[fm];
 				m_bFreeEnt = true;
 			}
-			if (pinned)
+			if (pinned && !m_bReseatCheck)	// (re-seated this frame: his entity is on our pose already, his body may read old)
 			{
 				vector bodyM[4];
 				skin.GetPhysics().GetWorldTransform(bodyM);
@@ -4517,7 +4607,7 @@ class ARAG_RagdollEntity : GenericEntity
 				else
 					pinned = false;
 			}
-			if (!SaneMat(entMat, 1e5) || (!pinned && !handOver && vector.Distance(entMat[3], GetOrigin()) > 5))
+			if (!SaneMat(entMat, 1e5) || (!pinned && !handOver && vector.Distance(entMat[3], hipsW[3]) > 5))
 			{
 				if (!m_bSkinBadLogged)
 					ARAG_Log.V(string.Format("[ActiveRagdoll][rag%1] skin %2 pose rejected (entity matrix %3 / %4, pelvis %5) - skin not posed", m_sTag, si, entMat[1], entMat[3], GetOrigin()), LogLevel.ERROR);
@@ -4525,7 +4615,7 @@ class ARAG_RagdollEntity : GenericEntity
 				continue;
 			}
 			if (!handOver)
-				skin.SetWorldTransform(entMat);
+				MoveEntity(skin, entMat);
 			if (pinned)
 			{
 				m_iBodyFollowLog++;
@@ -4608,7 +4698,44 @@ class ARAG_RagdollEntity : GenericEntity
 			// the take-over pose, carried by the hips - torso shots land, head shots mostly miss)
 			if (ARAG_RagdollSettings.s_bAnimateColliders)
 				GameAnimationUtils.AnimateColliders(skin);
+			if (skin == m_SkinSoldier)
+				LogVisibility(skin, hipsW[3]);
 		}
+	}
+
+	//! DIAGNOSTIC (the drawn body vanishing when looked at): what the engine culls him by. Every 2 s, and whenever
+	//! the camera looks at our pelvis but his entity was not rendered last frame (SET_RENDERED is set at the take-over)
+	protected void LogVisibility(IEntity skin, vector pelvis)
+	{
+		m_iVisFrames++;
+		vector cam[4];
+		GetGame().GetWorld().GetCurrentCamera(cam);
+		vector to = pelvis - cam[3];
+		float dist = to.Length();
+		bool looking = dist > 0.5 && vector.Dot(cam[2], to) / dist > 0.97;
+		bool missed = looking && dist < 150 && !skin.IsRendered();
+		if (missed)
+			m_iVisMissed++;
+		bool periodic = m_iVisFrames % 120 == 1;
+		bool missLog = missed && (m_iVisMissed <= 5 || m_iVisMissed % 60 == 0);
+		if (!periodic && !missLog)
+			return;
+		vector wmn, wmx, lmn, lmx;
+		skin.GetWorldBounds(wmn, wmx);
+		skin.GetBounds(lmn, lmx);
+		bool inside = pelvis[0] >= wmn[0] && pelvis[0] <= wmx[0] && pelvis[1] >= wmn[1] && pelvis[1] <= wmx[1] && pelvis[2] >= wmn[2] && pelvis[2] <= wmx[2];
+		vector body = vector.Zero;
+		if (skin.GetPhysics())
+		{
+			vector bm[4];
+			skin.GetPhysics().GetWorldTransform(bm);
+			body = bm[3];
+		}
+		string what = "periodic";
+		if (missLog)
+			what = string.Format("NOT RENDERED while looked at (%1 times)", m_iVisMissed);
+		ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1] VIS %2: our pelvis %3, his entity %4 (pinned %5), world bounds %6 .. %7 (pelvis inside: %8), local bounds %9", m_sTag,
+			what, pelvis, skin.GetOrigin(), m_bDriveSoldierPhysics, wmn, wmx, inside, string.Format("%1 .. %2 | rendered %3, looking %4 at %5 m, his body %6, parent %7", lmn, lmx, skin.IsRendered(), looking, dist, body, skin.GetParent())), LogLevel.WARNING);
 	}
 
 	//! Finite, axes roughly unit, translation within maxT (NaN fails every comparison)

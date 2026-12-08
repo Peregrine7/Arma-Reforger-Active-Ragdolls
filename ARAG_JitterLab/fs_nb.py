@@ -345,8 +345,8 @@ def step(par, jtype, nd, axis, tree, rr, I6, com, Ic, mass, jd, lim_on, lim_lo, 
             con_N[nc] = gn
             nc += 1
     # SELF-COLLISION (each side implicit against the other's point at its current velocity)
+    mns = h * h * self_k + h * self_c
     if self_k > 0:
-        mns = h * h * self_k + h * self_c
         # every sphere's world centre once, then the pair checks in plain arithmetic
         sw = np.empty((ns, 3))
         for li in range(n):
@@ -495,6 +495,15 @@ def step(par, jtype, nd, axis, tree, rr, I6, com, Ic, mass, jd, lim_on, lim_lo, 
         qq = Dinv[i, :m, :m] @ (u[i, :m] - Ui.T @ ap)
         qdd[i, :m] = qq
         a[i] = ap + S[i, :, :m] @ qq
+    mfix = prm[17] > 0
+    Pt = np.zeros(3)
+    Lt = np.zeros(3)
+    efix = prm[18] > 0
+    Et = 0.0
+    if mfix:
+        Pt, Lt = momentum_target(n, R, P, v, a, com, Ic, mass, gup, h)
+        if efix:
+            Et = energy_target(par, jtype, nd, X, S, qd, qdd, v, a, I6, R, gup, h)
     # contact forces as solved: friction anchors, per-link ground force
     force[0] = 0.0
     force[1] = 0.0
@@ -545,13 +554,153 @@ def step(par, jtype, nd, axis, tree, rr, I6, com, Ic, mass, jd, lim_on, lim_lo, 
             q[i] = qq / np.sqrt(np.sum(qq * qq))
         else:
             q[i, 0] += h * qd[i, 0]
+    if mfix:
+        project_momentum(par, jtype, nd, axis, tree, rr, com, Ic, mass, I6, q, pos, qd, Pt, Lt)
+        if efix:
+            project_energy(par, jtype, nd, axis, tree, rr, com, Ic, mass, I6, q, pos, qd, Pt, Lt, Et)
+
+
+@njit(cache=True)
+def energy_target(par, jtype, nd, X, S, qd, qdd, v, a, I6, R, gup, h):
+    """ENERGY BUDGET (fs_ref.Sim energy_fix, the game's MomentumTarget): kinetic energy now + h x the work the forces
+    did - sum over links of v_mid . (I a + v x* I v), v_mid at this configuration with the mean old / new joint
+    rates (joint constraint forces do no work; the velocity-product terms are not counted)"""
+    n = len(par)
+    v1 = np.zeros((n, 6))
+    E0 = 0.0
+    Wk = 0.0
+    for i in range(n):
+        m = nd[i]
+        qd1 = qd[i, :m] + h * qdd[i, :m]
+        vj = np.ascontiguousarray(S[i, :, :m]) @ np.ascontiguousarray(qd1)
+        if par[i] < 0:
+            v1[i] = vj
+        else:
+            v1[i] = X[i] @ v1[par[i]] + vj
+        v0 = v[i]
+        ar = a[i].copy()
+        ar[3:] -= R[i].T @ gup
+        Iv = I6[i] @ v0
+        f = I6[i] @ ar - crm(v0).T @ Iv
+        Wk += 0.5 * np.dot(v0 + v1[i], f)
+        E0 += 0.5 * np.dot(v0, Iv)
+    return E0 + h * Wk
+
+
+@njit(cache=True)
+def measure(par, jtype, axis, tree, rr, com, Ic, mass, I6, q, pos, qd):
+    """the new state: momenta (L about the COM), composite inertia about it, kinetic energy, root frame"""
+    n = len(par)
+    Rk = np.zeros((n, 3, 3))
+    Pk = np.zeros((n, 3))
+    vk = np.zeros((n, 6))
+    mt = 0.0
+    cm = np.zeros(3)
+    for i in range(n):
+        if jtype[i] == 0:
+            Rk[i] = qrot(q[i])
+            Pk[i] = pos
+            vk[i] = qd[i]
+        else:
+            if jtype[i] == 1:
+                Rq = qrot(q[i])
+                vJw = qd[i, :3].copy()
+            else:
+                Rq = axis_rot(axis[i], q[i, 0])
+                vJw = axis[i] * qd[i, 0]
+            Rj = rr[i] @ Rq
+            Rk[i] = Rk[par[i]] @ Rj
+            Pk[i] = Pk[par[i]] + Rk[par[i]] @ tree[i]
+            vk[i, :3] = Rj.T @ vk[par[i], :3] + vJw
+            vk[i, 3:] = Rj.T @ (vk[par[i], 3:] - cross(tree[i], vk[par[i], :3]))
+        cm += (Pk[i] + Rk[i] @ com[i]) * mass[i]
+        mt += mass[i]
+    cm /= mt
+    Pm = np.zeros(3)
+    Lm = np.zeros(3)
+    Icomp = np.zeros((3, 3))
+    E = 0.0
+    for i in range(n):
+        r = Pk[i] + Rk[i] @ com[i] - cm
+        mv = (Rk[i] @ (vk[i, 3:] + cross(vk[i, :3], com[i]))) * mass[i]
+        Pm += mv
+        Lm += cross(r, mv) + Rk[i] @ (Ic[i] @ vk[i, :3])
+        Icomp += Rk[i] @ Ic[i] @ Rk[i].T + mass[i] * ((r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) * np.eye(3) - np.outer(r, r))
+        E += 0.5 * np.dot(vk[i], I6[i] @ vk[i])
+    return Pm, Lm, cm, Icomp, E, mt, Rk[0].copy(), Pk[0].copy()
+
+
+@njit(cache=True)
+def project_energy(par, jtype, nd, axis, tree, rr, com, Ic, mass, I6, q, pos, qd, Pt, Lt, Et):
+    """kinetic energy above the work budget came from the integration: out of the INTERNAL motion (joint rates
+    scaled; momenta put back through the root). Never adds energy"""
+    Pm, Lm, cm, Icomp, E, mt, R0, p0 = measure(par, jtype, axis, tree, rr, com, Ic, mass, I6, q, pos, qd)
+    if not np.isfinite(E) or E <= Et * 1.001 + 0.01:
+        return
+    erig = 0.5 * np.dot(Pt, Pt) / mt + 0.5 * np.dot(Lt, np.linalg.solve(Icomp, Lt))
+    eint = E - erig
+    if eint <= 1e-9:
+        return
+    sc = np.sqrt(max(Et - erig, 0.0) / eint)
+    for i in range(1, len(par)):
+        for k in range(nd[i]):
+            qd[i, k] *= sc
+    project_momentum(par, jtype, nd, axis, tree, rr, com, Ic, mass, I6, q, pos, qd, Pt, Lt)
+
+
+@njit(cache=True)
+def momentum_target(n, R, P, v, a, com, Ic, mass, gup, h):
+    """MOMENTUM BUDGET (fs_ref.Sim momentum_fix, the game's ARAG_FsRagdoll.MomentumTarget): P and L about the COM
+    after this step = now + h x the wrench as solved (sum of m a_com, Newton-Euler: joint forces cancel; the
+    self-collision forces stay in - see fs_ref). Removes only the integrator's drift. Real accelerations are the
+    solved ones minus the fake +g"""
+    mt = 0.0
+    cm = np.zeros(3)
+    for i in range(n):
+        cm += (P[i] + R[i] @ com[i]) * mass[i]
+        mt += mass[i]
+    cm /= mt
+    Pm = np.zeros(3)
+    Lm = np.zeros(3)
+    F = np.zeros(3)
+    T = np.zeros(3)
+    for i in range(n):
+        rc = com[i]
+        w = v[i, :3]
+        vc = v[i, 3:] + cross(w, rc)
+        acl = a[i, 3:] + cross(a[i, :3], rc) + cross(w, vc)
+        r = P[i] + R[i] @ rc - cm
+        mv = (R[i] @ vc) * mass[i]
+        ma = (R[i] @ acl - gup) * mass[i]
+        iw = Ic[i] @ w
+        Pm += mv
+        F += ma
+        Lm += cross(r, mv) + R[i] @ iw
+        T += cross(r, ma) + R[i] @ (Ic[i] @ a[i, :3] + cross(w, iw))
+    return Pm + F * h, Lm + T * h
+
+
+@njit(cache=True)
+def project_momentum(par, jtype, nd, axis, tree, rr, com, Ic, mass, I6, q, pos, qd, Pt, Lt):
+    """after the integration: the new state's momenta against the budget; the difference back as one rigid motion
+    of the whole body (a spin about the COM and a drift) through the root"""
+    Pm, Lm, cm, Icomp, E, mt, R0, p0 = measure(par, jtype, axis, tree, rr, com, Ic, mass, I6, q, pos, qd)
+    dP = Pt - Pm
+    dL = Lt - Lm
+    if not (np.all(np.isfinite(dP)) and np.all(np.isfinite(dL))):
+        return
+    dw = np.linalg.solve(Icomp, dL)
+    dv = dP / mt + cross(dw, p0 - cm)
+    qd[0, :3] += R0.T @ dw
+    qd[0, 3:6] += R0.T @ dv
 
 
 class NbSim:
     """fs_ref's model (Link list) on the compiled solver"""
 
     def __init__(self, links, h=1 / 60, k_n=2e5, c_n=3000.0, k_t=1e5, c_t=2000.0, mu=1.0, skin=0.003, ground_y=0.0,
-                 base_kd=2.0, lim_kp=1500.0, lim_kd=60.0, lin_damp=0.05, ang_damp=0.85, self_k=50000.0, self_c=600.0):
+                 base_kd=2.0, lim_kp=1500.0, lim_kd=60.0, lin_damp=0.05, ang_damp=0.85, self_k=50000.0, self_c=600.0,
+                 momentum_fix=True, energy_fix=True):
         import fs_ref as fs
         n = len(links)
         self.n = n
@@ -614,7 +763,8 @@ class NbSim:
         self.p_rad = np.array([links[p[0]].contacts[p[1]][1] + links[p[2]].contacts[p[3]][1] for p in pr], float)
         import fs_joints
         self.prm = np.array([h, k_n, c_n, k_t, c_t, mu, ground_y + skin, lim_kp, lim_kd, lin_damp, ang_damp, self_k, self_c, 0.0, 0.0,
-                             fs_joints.K_SOFT, np.radians(fs_joints.BAND_DEG)])
+                             fs_joints.K_SOFT, np.radians(fs_joints.BAND_DEG), 1.0 if momentum_fix else 0.0,
+                             1.0 if energy_fix else 0.0])
         self.h = h
         self.skin_ = skin
         # state

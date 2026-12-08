@@ -206,7 +206,8 @@ def step_kernel(n: int, ns: int, npair: int,
                 DI: wp.array2d(dtype=mat66), UU: wp.array2d(dtype=wp.spatial_vector), A: wp.array2d(dtype=wp.spatial_vector),
                 QDD: wp.array2d(dtype=wp.spatial_vector),
                 con_l: wp.array2d(dtype=int), con_K: wp.array2d(dtype=wp.mat33), con_F: wp.array2d(dtype=wp.vec3),
-                con_N: wp.array2d(dtype=wp.vec3), SW: wp.array2d(dtype=wp.vec3)):
+                con_N: wp.array2d(dtype=wp.vec3), SW: wp.array2d(dtype=wp.vec3),
+                KR: wp.array2d(dtype=wp.mat33), KP: wp.array2d(dtype=wp.vec3), KV: wp.array2d(dtype=wp.spatial_vector)):
     e = wp.tid()
     h = prm[0]
     kn = prm[1]
@@ -567,6 +568,65 @@ def step_kernel(n: int, ns: int, npair: int,
         else:
             QDD[e, i] = wp.spatial_vector(qq6[0], 0.0, 0.0, 0.0, 0.0, 0.0)
             A[e, i] = ap + sv(axis[i] * qq6[0], wp.vec3())
+    # MOMENTUM BUDGET (fs_nb.momentum_target, the game's ARAG_FsRagdoll.MomentumTarget): P and L about the COM
+    # after this step = now + h x the wrench as solved (sum of m a_com; self-collision stays in - see fs_ref)
+    mfix = prm[17] > 0.5
+    efix = prm[18] > 0.5
+    Pt = wp.vec3()
+    Lt = wp.vec3()
+    Et = float(0.0)
+    if mfix:
+        mt = float(0.0)
+        cm = wp.vec3()
+        for i in range(n):
+            cm = cm + (P[e, i] + R[e, i] * com[i]) * mass[i]
+            mt = mt + mass[i]
+        cm = cm / mt
+        Fx = wp.vec3()
+        Tx = wp.vec3()
+        for i in range(n):
+            Ri = R[e, i]
+            rc = com[i]
+            w = top(V[e, i])
+            vc = bot(V[e, i]) + wp.cross(w, rc)
+            ai = A[e, i]
+            acl = bot(ai) + wp.cross(top(ai), rc) + wp.cross(w, vc)
+            rv = P[e, i] + Ri * rc - cm
+            mv = (Ri * vc) * mass[i]
+            ma = (Ri * acl - gup) * mass[i]
+            iw = Ic[i] * w
+            Pt = Pt + mv
+            Fx = Fx + ma
+            Lt = Lt + wp.cross(rv, mv) + Ri * iw
+            Tx = Tx + wp.cross(rv, ma) + Ri * (Ic[i] * top(ai) + wp.cross(w, iw))
+        Pt = Pt + Fx * h
+        Lt = Lt + Tx * h
+        if efix:
+            # ENERGY BUDGET (fs_nb.energy_target): E now + h x sum of v_mid . (I a + v x* I v); v_mid with the mean
+            # old / new joint rates at this configuration (KV holds the new-rate velocities)
+            E0 = float(0.0)
+            Wk = float(0.0)
+            for i in range(n):
+                qdn = qd[e, i] + h * QDD[e, i]
+                vj1 = wp.spatial_vector()
+                jt3 = jtype[i]
+                if jt3 == 0:
+                    vj1 = qdn
+                elif jt3 == 1:
+                    vj1 = sv(top(qdn), wp.vec3())
+                else:
+                    vj1 = sv(axis[i] * qdn[0], wp.vec3())
+                if par[i] < 0:
+                    KV[e, i] = vj1
+                else:
+                    KV[e, i] = X[e, i] * KV[e, par[i]] + vj1
+                v0 = V[e, i]
+                ar = A[e, i] - sv(wp.vec3(), wp.transpose(R[e, i]) * gup)
+                Iv0 = I6[i] * v0
+                fl6 = I6[i] * ar - wp.transpose(crm(v0)) * Iv0
+                Wk = Wk + 0.5 * wp.dot(v0 + KV[e, i], fl6)
+                E0 = E0 + 0.5 * wp.dot(v0, Iv0)
+            Et = E0 + h * Wk
     # contact forces as solved: friction anchors, per-link ground force
     ftot = wp.vec3()
     for i in range(n):
@@ -617,6 +677,73 @@ def step_kernel(n: int, ns: int, npair: int,
         else:
             qo = q[e, i]
             q[e, i] = wp.vec4(qo[0] + h * qdi[0], 0.0, 0.0, 0.0)
+    if mfix:
+        # the new state's momenta (own kinematics in scratch) against the budget; the difference back as one rigid
+        # motion of the whole body (a spin about the COM and a drift) through the root (fs_nb.project_momentum);
+        # then kinetic energy above the work budget out of the internal motion (fs_nb.project_energy), and the
+        # momenta once more
+        for mp in range(3):
+            if mp == 1 and not efix:
+                break
+            mt2 = float(0.0)
+            cm2 = wp.vec3()
+            for i in range(n):
+                if jtype[i] == 0:
+                    KR[e, i] = qrot(q[e, i])
+                    KP[e, i] = pos[e]
+                    KV[e, i] = qd[e, i]
+                else:
+                    Rq = wp.mat33()
+                    vJw = wp.vec3()
+                    if jtype[i] == 1:
+                        Rq = qrot(q[e, i])
+                        vJw = top(qd[e, i])
+                    else:
+                        Rq = axis_rot(axis[i], q[e, i][0])
+                        vJw = axis[i] * qd[e, i][0]
+                    Rj = rr[i] * Rq
+                    pi = par[i]
+                    KR[e, i] = KR[e, pi] * Rj
+                    KP[e, i] = KP[e, pi] + KR[e, pi] * tree[i]
+                    RjT = wp.transpose(Rj)
+                    vp = KV[e, pi]
+                    KV[e, i] = sv(RjT * top(vp) + vJw, RjT * (bot(vp) - wp.cross(tree[i], top(vp))))
+                cm2 = cm2 + (KP[e, i] + KR[e, i] * com[i]) * mass[i]
+                mt2 = mt2 + mass[i]
+            cm2 = cm2 / mt2
+            Pm = wp.vec3()
+            Lm = wp.vec3()
+            Icp = wp.mat33()
+            E1 = float(0.0)
+            for i in range(n):
+                Rk = KR[e, i]
+                vk = KV[e, i]
+                rv = KP[e, i] + Rk * com[i] - cm2
+                mv = (Rk * (bot(vk) + wp.cross(top(vk), com[i]))) * mass[i]
+                Pm = Pm + mv
+                Lm = Lm + wp.cross(rv, mv) + Rk * (Ic[i] * top(vk))
+                Icp = Icp + Rk * Ic[i] * wp.transpose(Rk) + mass[i] * (wp.dot(rv, rv) * wp.identity(n=3, dtype=float) - wp.outer(rv, rv))
+                E1 = E1 + 0.5 * wp.dot(vk, I6[i] * vk)
+            if mp == 1:
+                if not (E1 > Et * 1.001 + 0.01):
+                    break
+                erig = 0.5 * wp.dot(Pt, Pt) / mt2 + 0.5 * wp.dot(Lt, wp.inverse(Icp) * Lt)
+                eint = E1 - erig
+                if not (eint > 1.0e-9):
+                    break
+                scl = wp.sqrt(wp.max(Et - erig, 0.0) / eint)
+                for i in range(1, n):
+                    qd[e, i] = qd[e, i] * scl
+                continue
+            dP = Pt - Pm
+            dL = Lt - Lm
+            chk = wp.dot(dP, dP) + wp.dot(dL, dL)
+            if chk == chk:
+                dw = wp.inverse(Icp) * dL
+                dv = dP / mt2 + wp.cross(dw, KP[e, 0] - cm2)
+                R0T = wp.transpose(KR[e, 0])
+                qd0 = qd[e, 0]
+                qd[e, 0] = qd0 + sv(R0T * dw, R0T * dv)
 
 
 @wp.kernel
@@ -645,14 +772,14 @@ class GpuSim:
 
     def __init__(self, links, n_envs, h=1 / 60, k_n=2e5, c_n=3000.0, k_t=1e5, c_t=2000.0, mu=1.0, skin=0.003,
                  ground_y=0.0, base_kd=2.0, lim_kp=1500.0, lim_kd=60.0, lin_damp=0.05, ang_damp=0.85, self_k=50000.0,
-                 self_c=600.0, device='cuda:0'):
+                 self_c=600.0, device='cuda:0', momentum_fix=True, energy_fix=True):
         import fs_nb
         import fs_joints
         self.dev = device
         self.N = N = n_envs
         ref = fs_nb.NbSim(links, h=h, k_n=k_n, c_n=c_n, k_t=k_t, c_t=c_t, mu=mu, skin=skin, ground_y=ground_y,
                           base_kd=base_kd, lim_kp=lim_kp, lim_kd=lim_kd, lin_damp=lin_damp, ang_damp=ang_damp,
-                          self_k=self_k, self_c=self_c)
+                          self_k=self_k, self_c=self_c, momentum_fix=momentum_fix, energy_fix=energy_fix)
         self.ref = ref
         self.links = links
         self.n = n = ref.n
@@ -715,7 +842,9 @@ class GpuSim:
             A=wp.zeros((N, n), dtype=vec6, device=device), QDD=wp.zeros((N, n), dtype=vec6, device=device),
             con_l=wp.zeros((N, ns), dtype=int, device=device), con_K=wp.zeros((N, ns), dtype=wp.mat33, device=device),
             con_F=wp.zeros((N, ns), dtype=wp.vec3, device=device), con_N=wp.zeros((N, ns), dtype=wp.vec3, device=device),
-            SW=wp.zeros((N, ns), dtype=wp.vec3, device=device))
+            SW=wp.zeros((N, ns), dtype=wp.vec3, device=device),
+            KR=wp.zeros((N, n), dtype=wp.mat33, device=device), KP=wp.zeros((N, n), dtype=wp.vec3, device=device),
+            KV=wp.zeros((N, n), dtype=vec6, device=device))
 
     def _w(self, t, dtype):
         return wp.from_torch(t, dtype=dtype)
@@ -735,7 +864,7 @@ class GpuSim:
             self._w(self.anc, wp.vec3), self._w(self.has, wp.int32), self._w(self.sf, wp.vec2),
             self._w(self.R, wp.mat33), self._w(self.P, wp.vec3), self._w(self.fn, wp.float32), self._w(self.force, wp.vec3),
             sc['X'], sc['V'], sc['C'], sc['IA'], sc['PA'], sc['U'], sc['DI'], sc['UU'], sc['A'], sc['QDD'],
-            sc['con_l'], sc['con_K'], sc['con_F'], sc['con_N'], sc['SW']])
+            sc['con_l'], sc['con_K'], sc['con_F'], sc['con_N'], sc['SW'], sc['KR'], sc['KP'], sc['KV']])
 
     def fk(self):
         """link frames for the CURRENT state (after a step)"""

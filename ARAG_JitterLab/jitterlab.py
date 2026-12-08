@@ -985,7 +985,8 @@ def fsrag(a):
         if not opt.get('limp'):
             fs_ref.set_gains(links, opt.get('gain', 1.0), opt.get('ankle'))
         ckw = {k: opt[k] for k in ('k_n', 'c_n', 'k_t', 'c_t', 'mu', 'self_k', 'self_c', 'lin_damp', 'ang_damp') if k in opt}
-        sim = fs_ref.Sim(links, np.float32, 1 / 60, coulomb='lagged' if opt.get('lagged') else 'exact', **ckw)
+        sim = fs_ref.Sim(links, np.float32, 1 / 60, coulomb='lagged' if opt.get('lagged') else 'exact',
+                         momentum_fix=not opt.get('nomomfix'), energy_fix=not opt.get('noenfix'), **ckw)
         ix = {l.name: i for i, l in enumerate(links)}
         import fs_self
         if opt.get('legs_in'):
