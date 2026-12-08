@@ -100,6 +100,9 @@ class ARAG_TestDirectorEntity : GenericEntity
 	[Attribute("4", UIWidgets.Slider, "MAX SOLVER STEPS PER FRAME (60 Hz): 4 keeps real time down to 15 fps; a slower frame drops the rest (slow motion) instead of owing it to the next", "1 8 1", category: "Ragdoll")]
 	protected int m_iMaxStepsPerFrame;
 
+	[Attribute("1", UIWidgets.CheckBox, "PROXIES ON THEIR OWN LAYER: our collision proxies hit the world but not each other (off: the Ragdoll layer - 1,000-7,500 wasted engine contacts a second per ragdoll)", category: "Ragdoll")]
+	protected bool m_bProxyOwnLayer;
+
 	[Attribute("0", UIWidgets.CheckBox, "DEBUG: draw OUR ragdoll's collision spheres (ground contact + self-collision): yellow torso, red head / neck, blue arms, green legs, white touching the ground; a panel lists each part's sphere radii", category: "Ragdoll")]
 	protected bool m_bDrawOurColliders;
 
@@ -443,6 +446,7 @@ class ARAG_TestDirectorEntity : GenericEntity
 		ARAG_RagdollSettings.s_iCoulombPasses = m_iCoulombPasses;
 		ARAG_RagdollSettings.s_iCoulombPassesBlown = m_iCoulombPassesBlown;
 		ARAG_RagdollSettings.s_iMaxStepsPerFrame = m_iMaxStepsPerFrame;
+		ARAG_RagdollSettings.s_bProxyOwnLayer = m_bProxyOwnLayer;
 		ARAG_RagdollSettings.s_fFriction = m_fFriction;
 		ARAG_RagdollSettings.s_fLinDamp = m_fLinDamp;
 		ARAG_RagdollSettings.s_fAngDamp = m_fAngDamp;

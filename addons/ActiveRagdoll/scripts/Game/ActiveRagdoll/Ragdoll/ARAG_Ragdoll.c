@@ -70,8 +70,15 @@ class ARAG_RagPartEntity : GenericEntity
 	{
 		// a ragdoll's own or another's part: never a surface (ARAG_FsWorld.Wanted) - the commonest contact by far
 		// (his proxies overlap at every joint), so out before anything else
-		if (!m_Rag || ARAG_RagPartEntity.Cast(other) || ARAG_RagdollEntity.Cast(other))
+		if (!m_Rag)
 			return;
+		ARAG_RagPartEntity op = ARAG_RagPartEntity.Cast(other);
+		if (op || ARAG_RagdollEntity.Cast(other))
+		{
+			if (other == m_Rag || (op && op.m_Rag == m_Rag))
+				m_Rag.m_iOwnContacts++;		// PROBE: his parts against each other (engine contacts)
+			return;
+		}
 		m_Rag.OnBodyContact(m_iBody, other, contact);
 	}
 }
@@ -2038,13 +2045,51 @@ class ARAG_RagdollEntity : GenericEntity
 	//! The pelvis is this entity
 	override void EOnContact(IEntity owner, IEntity other, Contact contact)
 	{
-		if (ARAG_RagPartEntity.Cast(other) || ARAG_RagdollEntity.Cast(other))
+		ARAG_RagPartEntity opp = ARAG_RagPartEntity.Cast(other);
+		if (opp || ARAG_RagdollEntity.Cast(other))
+		{
+			if (opp && opp.m_Rag == this)
+				m_iOwnContacts++;		// PROBE: his parts against each other (engine contacts)
 			return;		// a ragdoll part (see ARAG_RagPartEntity.EOnContact)
+		}
 		if (m_iPelvisBody < 0 || m_iPelvisBody >= m_aBodies.Count() || m_aBodies[m_iPelvisBody].m_sName != "pelvis")
 			m_iPelvisBody = FindBody("pelvis");
 		OnBodyContact(m_iPelvisBody, other, contact);
 	}
 	protected int m_iPelvisBody = -1;
+	int m_iOwnContacts;		//!< PROBE: engine contacts between his own proxies since the release
+	protected int m_iProbeLog;
+
+	//! PROXY LAYER: his proxies collide with the world but not with each other (they overlap at every joint: 1,000 -
+	//! 7,500 engine contacts a second per ragdoll, all thrown away). Bit 26 is named "Unused" in the game's layer list
+	//! (probed 2026-12-09); the interaction matrix is global, so it is set here for that layer alone (each time proxies
+	//! switch on: a world reload may reset it; 31 calls)
+	static const int PROXY_LAYER = 1 << 26;
+	protected static bool s_bProxyLayerLogged;
+
+	static int ProxyLayer()
+	{
+		if (!ARAG_RagdollSettings.s_bProxyOwnLayer)
+			return EPhysicsLayerDefs.Ragdoll;
+		IEntity we = GetGame().GetWorldEntity();
+		if (!we)
+			return EPhysicsLayerDefs.Ragdoll;
+		{
+			// what our contacts can use (ARAG_FsWorld.Wanted): buildings, props, vehicles, trees. Not the terrain (the
+			// solver's own ground), characters, other ragdolls, weapons, light debris - nor itself
+			int with = EPhysicsLayerDefs.Default | EPhysicsLayerDefs.Static | EPhysicsLayerDefs.Dynamic | EPhysicsLayerDefs.Vehicle
+				| EPhysicsLayerDefs.VehicleSimple | EPhysicsLayerDefs.VehicleComplex | EPhysicsLayerDefs.Vegetation;
+			for (int b = 0; b < 31; b++)
+			{
+				int v = 1 << b;
+				PhysicsWorld.SetInteractionLayer(we, PROXY_LAYER, v, (with & v) != 0);
+			}
+			if (!s_bProxyLayerLogged)
+				ARAG_Log.L(string.Format("[ActiveRagdoll] proxy layer %1: collides with %2 only (not with itself)", ARAG_HitDebug.LayerNames(PROXY_LAYER), ARAG_HitDebug.LayerNames(with)), LogLevel.NORMAL);
+			s_bProxyLayerLogged = true;
+		}
+		return PROXY_LAYER;
+	}
 
 	//! A body touched something: remember what (self / ground / other) for the spike classification
 	void OnBodyContact(int body, IEntity other, Contact contact)
@@ -4170,6 +4215,12 @@ class ARAG_RagdollEntity : GenericEntity
 		string mode = "limp";
 		if (m_FsAmp)
 			mode = "net";
+		// PROBE: his proxies' contacts with each other (engine work for nothing), at 1 s and 3 s
+		if ((m_iProbeLog == 0 && m_fFsT >= 1) || (m_iProbeLog == 1 && m_fFsT >= 3))
+		{
+			ARAG_Log.L(string.Format("[ActiveRagdoll][rag%1][probe] own-part engine contacts by t %2 s: %3", m_sTag, Math.Round(m_fFsT), m_iOwnContacts), LogLevel.WARNING);
+			m_iProbeLog++;
+		}
 		if (m_iFsLog < marks.Count() && m_fFsT >= marks[m_iFsLog])
 		{
 			vector v = m_Fs.m_aL[0].m_vQdL;
@@ -4224,6 +4275,7 @@ class ARAG_RagdollEntity : GenericEntity
 		// our bodies become PROXIES: dynamic, no gravity, driven to our pose; the engine collides them with the world
 		// and reports the contacts (ARAG_FsWorld). Bullets still hit the character's own hit zones (the skin)
 		SetProxies(true);
+		m_iOwnContacts = 0;
 		m_FsWorld = new ARAG_FsWorld();
 		m_FsWorld.Init(m_Fs, m_SkinSoldier, own);
 		ARAG_NetBudget.Register(this);
@@ -4441,6 +4493,9 @@ class ARAG_RagdollEntity : GenericEntity
 	void SetProxies(bool on)
 	{
 		m_bProxies = on;
+		int pl = EPhysicsLayerDefs.Ragdoll;
+		if (on)
+			pl = ProxyLayer();
 		foreach (ARAG_RagBody b : m_aBodies)
 		{
 			if (!b.m_Ent)
@@ -4452,7 +4507,9 @@ class ARAG_RagdollEntity : GenericEntity
 			ph.SetAngularVelocity(vector.Zero);
 			if (on)
 			{
-				ph.SetInteractionLayer(m_iLayerMask);
+				ph.SetInteractionLayer(pl);
+				for (int g = 0; g < ph.GetNumGeoms(); g++)
+					ph.SetGeomInteractionLayer(g, pl);
 				ph.ChangeSimulationState(SimulationState.SIMULATION);
 				ph.EnableGravity(false);
 				ph.SetDamping(0, 0);
@@ -4461,7 +4518,12 @@ class ARAG_RagdollEntity : GenericEntity
 				ph.EnableCCD(0.02, Math.Max(b.m_fRadius * 0.8, 0.02));
 			}
 			else
+			{
 				ph.ChangeSimulationState(SimulationState.COLLISION);
+				ph.SetInteractionLayer(m_iLayerMask);	// asleep / stopped: the Ragdoll layer, as before the proxy layer
+				for (int g2 = 0; g2 < ph.GetNumGeoms(); g2++)
+					ph.SetGeomInteractionLayer(g2, m_iLayerMask);
+			}
 		}
 	}
 

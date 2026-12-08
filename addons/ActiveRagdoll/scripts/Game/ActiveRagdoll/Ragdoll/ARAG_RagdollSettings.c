@@ -34,10 +34,13 @@ class ARAG_RagdollSettings
 	//! force - each re-solve a whole solve. A ragdoll that shows a blow-up (a big momentum or energy correction, a
 	//! speed clamp) gets s_iCoulombPassesBlown from then on
 	static int s_iCoulombPasses = 2;	//!< 2: exact friction at most two solves a step (fs_ref tumbles: as good as 4)
-	static int s_iCoulombPassesBlown = 4;
+	static int s_iCoulombPassesBlown = 4;	//!< at most 4 (ARAG_FsRagdoll.COULOMB_PASSES)
 	//! solver steps one frame may take to catch up (60 Hz: 4 = keeps real time down to 15 fps); the rest of a slower
 	//! frame is dropped (slow motion for that frame) instead of carried into the next
-	static int s_iMaxStepsPerFrame = 4;	//!< at most 4 (ARAG_FsRagdoll.COULOMB_PASSES)
+	static int s_iMaxStepsPerFrame = 4;
+	//! his proxies on a layer of their own (ARAG_RagdollEntity.ProxyLayer): the world, not each other. Off = the
+	//! Ragdoll layer (they collide with each other in the engine, thrown away by script)
+	static bool s_bProxyOwnLayer = true;
 	static float s_fFriction = 1.0;	//!< our solver's friction (terrain and objects alike; the nets trained on 0.6 - 1.0; 1.0 = the training default)
 	//! BODY DAMPING of our solver: every link braked against the WORLD (f = -lin m v at its centre of mass,
 	//! tau = -ang Ic w). Not physical (air drag is ~0.4 v^2 N on the whole body, and nothing brakes a tumble's

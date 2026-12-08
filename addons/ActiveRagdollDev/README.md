@@ -1,93 +1,71 @@
 # Active Ragdoll (dev)
 
-The DEVELOPMENT addon: test director, labs, tests, test worlds and prefabs, extra nets. It depends on the
-release addon `ActiveRagdoll` (gameplay scripts, the shipped net and data, the Options tab) and is never
-published. Open THIS project in Workbench to work on the mod; `ActiveRagdoll` loads with it.
-Scripts here live under `scripts/Game/ActiveRagdollDev/`; the gameplay ones under the release addon's
-`scripts/Game/ActiveRagdoll/` (Ragdoll/, Solver/, UI/). Older notes below may use the pre-split paths.
+The **development addon** (`777499CE1834503C`): the test director, the labs, the tests, test worlds and
+prefabs, and nets we're still trying. It is never published.
 
+It depends on the release addon **`ActiveRagdoll`** (`714AA7680AA13FFA`), which holds everything players get:
+the gameplay scripts, the solver, the shipped net and data, and the Options tab. To work on the mod, open
+**this** project in Workbench; `ActiveRagdoll` loads with it. The release addon must still compile and run
+on its own (see `RELEASE.md` at the repository root).
 
-Makes Reforger's own character ragdoll *active*: script "muscles" push the ragdoll's bodies while the
-character is ragdolling. Uniforms, gear and the get-up animation stay as they are.
+## Contents
 
-## Files
-
-| File | What |
+| Path | What |
 |---|---|
-| `scripts/Game/ActiveRagdoll/ARAG_ActiveRagdollController.c` | **Core.** Sites, span muscles, pose model, joint modes, leg kick, fatigue, guards, sleep handling, telemetry, labels, flail → fetal. |
-| `scripts/Game/ActiveRagdoll/ARAG_TestDirectorEntity.c` | Test scenario entity: spawns dummies and loops them. Settings in categories *Active Ragdoll*, *Active Ragdoll Debug*, *Active Ragdoll Tests*. |
-| `scripts/Game/ActiveRagdoll/Tests/ARAG_ActiveRagdollTestController.c` | Diagnostics, extending the core through its hooks: effector calibration, joint-angle control, joint probe, site ID test, axis test, inspect / practice / joint-test programs. |
-| `scripts/Game/ActiveRagdoll/Tests/ARAG_PuppetProbe.c` | Standalone ragdoll puppet driven by direct rigid-body torques (works, but it's a bare body). |
-| `scripts/Game/ActiveRagdoll/Tests/ARAG_BoneOverrideTest.c` | `Animation.SetBoneMatrix` on a soldier: works, but **visual only** (physics ignores it). |
-| `Prefabs/ARAG_Soldier_NoSleep.et` | Test soldier: sleep thresholds 0, ragdoll definition = `ARAG_character_hipwide.ragdoll`. |
-| `Prefabs/Characters/ARAG_character_hipwide.ragdoll` | `character.ragdoll` with only the hips' X range widened to −100..10 (forward only). |
-| `Prefabs/ARAG_PuppetPlain*.et` | Puppet prefabs for the puppet probe. |
-| `Worlds/ActiveRagdollTest.ent` | Test world (MpTest subscene) with the director. |
+| `scripts/Game/ActiveRagdollDev/ARAG_TestDirectorEntity.c` | The **test director**. Place one in a world. Its *Ragdoll* settings apply to every take-over in that world and win over the player's Options setting. With *Spawn test soldiers* on, it runs the chosen test mode in front of itself. |
+| `scripts/Game/ActiveRagdollDev/Lab/` | The director's modes and lab jobs (table below). |
+| `ARAG_Data/` | Nets under test (`ARAG_FsStudentWalk*.txt`). The shipped net lives in the release addon's `ARAG_Data`. |
+| `Prefabs/ARAG_Soldier_NoSleep.et`, `ARAG_Soldier_Unarmed.et` | Test soldiers. |
+| `Prefabs/ARAG_SkinBody.et`, `ARAG_SkinHead.et` | Skinned bodies used for PLAYBACK. |
+| `Prefabs/Characters/ARAG_character_hipwide.ragdoll` | An older `character.ragdoll` variant with a wider hip range. |
+| `Worlds/ActiveRagdollTest.ent` | The main test world, with a director. |
+| `Worlds/ArlandTest.ent` | Arland sub-scene, for testing in real terrain. |
 
-## How Reforger's ragdoll can (and can't) be driven, found by testing
+### Director modes and lab jobs (`Lab/`)
 
-| Approach | Result |
+| File | Mode / job |
 |---|---|
-| `PhysicsRagdoll.GetRagdoll(character)` | **null.** The character ragdoll lives inside the animation component. |
-| Extra `Ragdoll` component on a soldier | **Refused:** "cannot be combined with component RagdollCharacter". |
-| `PhysicsRagdoll` on a plain entity with a `Ragdoll` component | **Works** (puppet probe): direct `ApplyTorque` per body, clean control. Never keep `Physics` pointers across frames. |
-| `Animation.SetBoneMatrix` on a soldier | Works as a persistent local rotation delta, **visual only**. |
-| `CharacterAnimationComponent.AddRagdollEffectorDamage(...)` | **Works** - this is what the core uses. Hits every body whose centre is inside the radius; saturates around 80. |
-| `CharacterAnimationComponent.GetRagdollBone(i)` | Not bounds-checked: looping it crashed Workbench. Don't. |
+| `ARAG_NetTest.c` | **NET TEST**: the trained net driving soldiers side by side, one per goal velocity. Every solver step goes to `$profile:ARAG_Tests/<name>/` for **PLAYBACK** (in game) or `enf_test.py` (Python). |
+| `ARAG_PoseTest.c` | **POSETEST**: a row of soldiers each holding one of our poses, then the pose show. |
+| `ARAG_FateDesign.c` | **FATE DESIGN**: how soldiers go down and what moves them. Rules, fates (timelines of net / pose / limp phases), poses and animations, edited in game and saved. |
+| `ARAG_JointDesign.c` | **JOINT DESIGN**: the anatomical joint limits, set by eye on a frozen soldier. SAVE writes `ARAG_JointLimits.txt`. |
+| `ARAG_IncapProbe.c` | **INCAP PROBE**: the game's incapacitation and ours side by side, sampled every frame. |
+| `ARAG_ReleaseTest.c`, `ARAG_TestMenu.c` | **RELEASE TEST**: named cases on a test course built at run time, scored by `release_test.py` against `release_thresholds.json`. The menu runs one test, a suite or everything. |
+| `ARAG_JitterLab.c` | **JITTER LAB**: Workbench runs jobs that Python writes to `$profile:ARAG_JitterLab/` (see `ARAG_JitterLab/README.md`). |
+| `ARAG_FsReplay.c` | Lab job `fsreplay`: the training eval run again in the game; `game_eval.py` compares it with Python. |
+| `ARAG_FsBench.c` | Lab job `fsbench`: the script cost of one Featherstone step. |
+| `ARAG_SlopePatchBuild.c` | Spawns the test ramps that the release addon's `ARAG_SlopePatch` reads. |
+| `ARAG_DirectorCam.c` | The test camera (orbits the test soldiers) and the test HUD. |
 
-## Design (core)
+## Using the director in any world (Game Master, Arland, your own scenario)
 
-* **Sites** = the 11 rigid bodies of `character.ragdoll`: bone + `Offset` in the bone's frame, with its
-  `Mass` (pelvis, chest on Spine3, skull, upper arms, forearms incl. hands, thighs, shins incl. feet).
-* **Span muscles**: equal and opposite pushes on two sites along the line between them - no net force,
-  no net torque. Force = full while far from the target, fading to zero over the last few cm, plus damping.
-  Per-site gain compensation, per-pair budget scaling, a uniform cap.
-* **Poses**: span targets come from a model skeleton (`PoseModelPos`) built from joint angles
-  (`PoseAngles`) on an upright copy of the spawn pose. The torso is the centre (no skull-anchored limbs).
-* **Joint modes** per body group: ACTIVE (track the pose), STIFF (hold its shape), RELAXED (no force -
-  the ragdoll's own springs and limits apply). Unspecified = relaxed.
-* **Pose show** program: leg kick, hands to face, fetal with arms up, attention between.
-* **Fatigue**: strength 1 → 0 and a demand threshold 0 → 1 over time (director sliders).
-* **Guards** (whole-body velocity / spin feedback) only with glides on, for zero-g testing.
-* **Sleep**: a ragdoll whose bones repeat exactly is asleep and ignores effectors; it's released and
-  restarted.
+Nothing has to be placed for the basics. The release addon's `ARAG_CharacterHook.c` hands every character
+that is knocked down, shot unconscious or killed to our ragdoll, in any world, with the defaults in
+`ARAG_RagdollSettings.c`.
 
-## Ragdoll definition notes
+To choose the settings per scene, put a director in it:
 
-* `character.ragdoll` limits are real: knee 0..60, spine −10..50, hip flexion only ~3 (def +X is
-  extension, −X flexion in our tests). The hip-wide copy widens hip X to −100..10.
-* Joint springs (`JointStiffness 5`) are kept: relaxed joints should behave like the vanilla ragdoll.
+1. Base-game worlds are read-only, so make a **sub-scene**. In the World Editor, open the base world, then
+   File → New World → *Sub-scene (of current world)*. Save it inside this addon, e.g. `Worlds/GM_Arland_ARAG.ent`.
+2. Add the director: Create tab → search `ARAG_TestDirectorEntity` → drag it anywhere.
+3. In its properties, untick **Active Ragdoll → Spawn test soldiers** (settings only; nothing spawns). Then set
+   the **Ragdoll** options; they apply to everyone taken over in that world. Leave gravity and the physics
+   rate alone: both are global, and the solver runs at 60 Hz.
+4. Play the sub-scene in Workbench.
 
-## Using it in any world (Game Master, Arland, your own scenario)
+Limits: single player and Workbench only; nothing is replicated yet.
 
-Nothing to place for the basics: `ARAG_CharacterHook.c` (a modded `SCR_CharacterControllerComponent`) hands
-EVERY character that is shot unconscious or killed to our ragdoll, in any world, as long as this addon is
-loaded. It uses the defaults in `ARAG_RagdollSettings.c`: our solver on, balance on, net
-`$profile:ARAG_FsAmp.txt`, goal velocity 0 (stand).
+## Testing a net in the game (NET TEST / PLAYBACK)
 
-To choose those settings per scene, put a director in it:
+- `python enf_test.py <checkpoint.pt or net.txt> --name X` (in `ARAG_JitterLab/`), with Workbench playing the
+  test world and the director on *Replace*, mode JITTER LAB. It installs `$profile:ARAG_Nets/X.txt`, runs the
+  test soldiers, and copies `$profile:ARAG_Tests/X` to `ARAG_JitterLab/enf_tests/X` with a summary, per-soldier
+  CSVs and GIFs.
+- Director mode **NET TEST**: the same soldiers with the director's net file, no Python.
+- Director mode **PLAYBACK** (test name X): replays `$profile:ARAG_Tests/X` on skinned soldiers, looping.
+  *Playback speed* gives slow motion.
 
-1. Make the scenario load this addon: in Workbench open this project (or a project that depends on
-   ActiveRagdoll), so its scripts compile into the game.
-2. Base-game worlds are read-only, so make a SUB-SCENE: World Editor -> open the base world (e.g. the Arland
-   Game Master world) -> File -> New World -> "Sub-scene (of current world)" -> save it inside this addon
-   (e.g. `Worlds/GM_Arland_ARAG.ent`). It shows the whole base world; your edits go in its own layer.
-3. Add the director: Create tab (entity classes) -> search `ARAG_TestDirectorEntity` -> drag it anywhere.
-4. In its properties: untick **Active Ragdoll -> Spawn test soldiers** (SETTINGS ONLY - nothing spawns),
-   then set the **Ragdoll** options (Our solver, Balance, Balance net file, AMP goal velocity). They apply to
-   everyone shot / killed in that world. Leave Gravity 1 and Physics rate 60 (both are GLOBAL).
-5. Play the sub-scene in Workbench. To start it from the game's scenario list instead, copy the base
-   scenario's mission header (`Missions/*.conf`) into this addon and point its World at your sub-scene.
+## Don't commit
 
-Limits: single player / Workbench only (nothing replicated yet). In the game client (not Workbench)
-`$profile:` is the GAME's profile folder (`Documents/My Games/ArmaReforger/profile`), so copy the net file there.
-
-## Testing a net in game (NET TEST / PLAYBACK)
-
-- `python enf_test.py <checkpoint.pt or net.txt> --name X` (ARAG_JitterLab folder) with Workbench playing the
-  test world, director on Replace + mode JITTER LAB: distils, installs `$profile:ARAG_Nets/X.txt`, runs 5
-  soldiers (stand / walk / back / right / left) for 10 s, copies `$profile:ARAG_Tests/X` to
-  `ARAG_JitterLab/enf_tests/X` with summary.txt, per-soldier CSV + GIF, all.gif.
-- Director mode NET TEST: the same 5 soldiers with the director's Balance net file, no Python.
-- Director mode PLAYBACK (Test name X): replays `$profile:ARAG_Tests/X` on skinned soldiers, looping;
-  Playback speed for slow motion.
+`Worlds/*_Layers/default.layer` and `resourceDatabase.rdb` change every time Workbench saves; keep them out of
+commits unless the world itself was meant to change.

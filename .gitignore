@@ -17,3 +17,4 @@ __pycache__/
 *.pyc
 *.bak
 !/RELEASE.md
+!/README.md
