@@ -118,5 +118,7 @@ class ARAG_KnockWatch
 				ARAG_RagdollManager.Adopt(rag, ch);
 			}
 		}
+		// the bones of those likely to be taken over next (near us, just hit): their motion at the take-over
+		ARAG_BoneSampler.Tick(s_aChars);
 	}
 }

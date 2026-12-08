@@ -325,6 +325,7 @@ class ARAG_RagdollEntity : GenericEntity
 	protected float m_fKnockT;
 	protected float m_fUpT;
 	protected int m_iInheritWait;	//!< frames still animated (bone velocities sampled) before the freeze
+	string m_sMotionFrom = "his overall velocity only";	//!< where the take-over's joint motion came from (the log)
 	protected float m_fPendingT;
 	// bone velocities of the character while the game still moves him (handed to our bodies at take-over)
 	protected static ref array<string> s_aVelBones = {"Hips", "Spine1", "Spine3", "Spine5", "Neck1", "Head",
@@ -416,6 +417,7 @@ class ARAG_RagdollEntity : GenericEntity
 			}
 			else if (!gameRagdoll && ca)
 			{
+				rag.TakePresampled(character);	// his joints' motion, measured before (no delay: frozen right here)
 				ca.Deactivate(character);
 				rag.m_iPendingStage = 2;
 			}
@@ -425,7 +427,7 @@ class ARAG_RagdollEntity : GenericEntity
 			rag.m_PendingWeapon = wm.GetCurrentSlot().GetWeaponEntity();
 		s_aChars.Insert(character);
 		s_aRags.Insert(rag);
-		ARAG_Log.L(string.Format("[ActiveRagdoll] replacing %1 (%2; our solver %3, trained state %4)", character, PendingLabel(waitForGame, dead), rag.m_bFsAuto, rag.m_bTrainedState), LogLevel.WARNING);
+		ARAG_Log.L(string.Format("[ActiveRagdoll] replacing %1 (%2; our solver %3, trained state %4; joint motion: %5)", character, PendingLabel(waitForGame, dead), rag.m_bFsAuto, rag.m_bTrainedState, rag.m_sMotionFrom), LogLevel.WARNING);
 		return rag;
 	}
 
@@ -1405,6 +1407,25 @@ class ARAG_RagdollEntity : GenericEntity
 		m_aBoneHistT[slot] = m_fBoneClock;
 		m_iBoneHistN++;
 		m_bBonePrevValid = true;
+	}
+
+	//! the take-over freezes him at once: his joints' motion comes from ARAG_BoneSampler (sampled before, while
+	//! he was near us or just hit). None fresh: his overall velocity only (m_vCharVel), as before
+	protected void TakePresampled(IEntity ch)
+	{
+		array<vector> pos = {};
+		array<vector> vel = {};
+		float span;
+		if (!ARAG_BoneSampler.Take(ch, s_aVelBones, pos, vel, span))
+			return;
+		m_aBonePrev.Clear();
+		m_aBoneVel.Clear();
+		m_aBonePrev.Copy(pos);
+		m_aBoneVel.Copy(vel);
+		m_bBonePrevValid = true;
+		m_bInheritMotion = true;
+		int hips = s_aVelBones.Find("Hips");
+		m_sMotionFrom = string.Format("presampled over %1 s, hips %2 m/s", span, vel[hips].Length());
 	}
 
 	protected vector BoneVel(string bone)

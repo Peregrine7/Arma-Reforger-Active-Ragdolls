@@ -220,6 +220,7 @@ class ARAG_Hits
 	protected static void Deliver(ARAG_Hit h)
 	{
 		Prune();
+		ARAG_BoneSampler.Watch(h.m_Char);	// he may go down next: his bone motion is measured from now
 		s_aPending.Insert(h);
 		if (s_bLog && h.m_iKind != KIND_OTHER)
 			ARAG_Log.V(string.Format("[ActiveRagdoll] hit %1: %2, %3, impulse %4 N s at %5 (%6 m from him)", h.m_Char, KindName(h.m_iKind), ZoneName(h.m_iZone), h.m_vJ.Length(), h.m_vPos, vector.Distance(h.m_vPos, h.m_Char.GetOrigin())), LogLevel.NORMAL);
