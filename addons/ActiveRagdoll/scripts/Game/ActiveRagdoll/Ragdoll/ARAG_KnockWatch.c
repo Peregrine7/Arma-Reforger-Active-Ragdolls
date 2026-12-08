@@ -92,7 +92,7 @@ class ARAG_KnockWatch
 			// the hit-zone debug view (ARAG_HitDebug)
 			if (ARAG_HitDebug.s_bDraw)
 				ARAG_HitDebug.Draw(ch);
-			if (!s_bEnabled || !ARAG_RagdollSettings.s_bFeatherstone)
+			if (!s_bEnabled)
 				continue;
 			CharacterAnimationComponent ca = CharacterAnimationComponent.Cast(ch.FindComponent(CharacterAnimationComponent));
 			if (!ca || !ca.IsRagdollActive())

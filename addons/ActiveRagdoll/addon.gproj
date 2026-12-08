@@ -7,9 +7,6 @@ GameProject {
  }
  Configurations {
   GameProjectConfig PC {
-   PhysicsSettings PhysicsSettings "{50C8B06FB4D5FA52}" {
-    Ticks 120
-   }
   }
   GameProjectConfig XBOX_ONE {
   }

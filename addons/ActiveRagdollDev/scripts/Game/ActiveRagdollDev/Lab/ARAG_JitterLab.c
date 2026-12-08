@@ -2,33 +2,24 @@
 //! JITTER LAB (replace mode 6): Workbench runs trials that Python (ARAG_JitterLab/jitterlab.py) writes.
 //!
 //!   Python writes   $profile:ARAG_JitterLab/job.txt     "key = value" lines, id = N (new N = new job)
-//!   lab writes      $profile:ARAG_JitterLab/meta_N.txt  the model as built (bodies, joints, muscles, tuning)
 //!                   $profile:ARAG_JitterLab/rec_N.csv   EVERY physics step (bodies, joints, torques by source)
 //!                   $profile:ARAG_JitterLab/done_N.txt  finished (status, rows)
 //!                   $profile:ARAG_JitterLab/lab_status.txt  heartbeat every 2 s
 //!
-//! Job keys: id, rate (physics Hz), body (0 = 20 bodies, 1 = 11, 2 = 11 + sprung ankles), scenario
-//! (hold = held by the harness throughout, stand = harness fades then on his own, net = stand with the
-//! trained net, limp = no pose, he collapses), duration (s recorded), muscles (0/1), stance_springs,
-//! assist_hold / assist_fade (s), knee / hip_share / spine (random start stance; knee 0 = the build pose),
-//! start_speed / start_angle (start velocity), tuning (0 = without the body's tuning file), quiet (0 = logs).
-//! Every key with a dot (g. j. b. m. s.) is a tuning override for this trial - see ARAG_LabTuning.
+//! Job keys: id, rate (physics Hz), scenario - fsrag (our solver alone), amptest (NET TEST), fsreplay (the
+//! training eval replayed), releasetest, mocap (record his pose for the reference model), fsbench (solver cost) -
+//! duration (s), and each scenario's own keys.
 //------------------------------------------------------------------------------------------------
 class ARAG_JitterLab
 {
 	static const string DIR = "$profile:ARAG_JitterLab/";
 	static const int API = 15;	//!< bumped with lab / test changes: enf_test.py waits for a build at least this new
 	static const int IDLE = 0;
-	static const int SPAWNED = 1;
-	static const int TAKING_OVER = 2;
-	static const int RECORDING = 3;
 	static const int NETTEST = 8;
 	static const int REPLAY = 10;	//!< the "fsreplay" scenario: ARAG_FsReplay (game_eval.py), the training eval run in the game
 	static const int RELEASE = 9;	//!< the "releasetest" scenario: ARAG_ReleaseTest (release_test.py)	//!< the "amptest" scenario: ARAG_NetTest (enf_test.py)
 	static const int MOCAP = 7;		//!< the "mocap" scenario: a ghost soldier animates, we record his pose in our joints
 	static const int FSRAG = 6;		//!< the "fsrag" scenario (ARAG_FsRagdoll)
-	static const int LEGS = 5;		//!< the "legs" scenario: pelvis down (ARAG_LabLegs)
-	static const int LEG = 4;		//!< the "leg" scenario: the knee-down rig (ARAG_LabLeg), settling / recording
 
 	protected ARAG_TestDirectorEntity m_Dir;
 	protected int m_iState = IDLE;
@@ -40,10 +31,8 @@ class ARAG_JitterLab
 	protected int m_iJobs;
 	protected ref map<string, float> m_mJob = new map<string, float>();
 	protected ref map<string, string> m_mJobS = new map<string, string>();
-	protected string m_sScenario = "hold";
+	protected string m_sScenario = "";
 	protected IEntity m_Soldier;
-	protected ref ARAG_LabLeg m_Leg;
-	protected ref ARAG_LabLegs m_Legs;
 	protected ref ARAG_FsRagdoll m_Fs;		//!< the "fsrag" scenario: our Featherstone ragdoll
 	protected ref ARAG_NetTest m_NetTest;	//!< the "amptest" scenario
 	protected ref ARAG_ReleaseTest m_Release;	//!< the "releasetest" scenario
@@ -59,9 +48,6 @@ class ARAG_JitterLab
 	protected float m_fFsAcc;
 	protected int m_iFsMs;
 	protected int m_iFsSteps;	//!< the "legs" scenario: pelvis down, two legs, passive
-	protected float m_fSettle;
-	protected ARAG_RagdollEntity m_Rag;
-	protected ref ARAG_BalancePolicy m_Policy;
 	protected float m_fDur;
 	protected float m_fRecT;
 	protected string m_sNote = "";
@@ -122,16 +108,6 @@ class ARAG_JitterLab
 			Poll();
 			return;
 		}
-		if (m_iState == LEG)
-		{
-			UpdateLeg(dt);
-			return;
-		}
-		if (m_iState == LEGS)
-		{
-			UpdateLegs(dt);
-			return;
-		}
 		if (m_iState == FSRAG)
 		{
 			UpdateFs(dt);
@@ -179,67 +155,34 @@ class ARAG_JitterLab
 			}
 			return;
 		}
-		if (m_iState == SPAWNED)
+	}
+
+	//! "key = value" lines (# = comment) into vals (numbers) and strs (text); later lines win. -1 = no file
+	static int ReadKeys(string path, map<string, float> vals, map<string, string> strs)
+	{
+		if (!FileIO.FileExists(path))
+			return -1;
+		FileHandle f = FileIO.OpenFile(path, FileMode.READ);
+		if (!f)
+			return -1;
+		int n = 0;
+		string line;
+		while (f.ReadLine(line) >= 0)
 		{
-			if (!m_Soldier)
-			{
-				Finish("failed", "soldier did not spawn");
-				return;
-			}
-			m_fTimer -= dt;
-			if (m_fTimer > 0)
-				return;
-			m_Rag = ARAG_RagdollEntity.ReplaceCharacter(m_Soldier, false, false);
-			if (!m_Rag)
-			{
-				Finish("failed", "ReplaceCharacter failed");
-				return;
-			}
-			m_Rag.m_bQuiet = JobF("quiet", 1) > 0.5;
-			m_Rag.StartAssist(0.5, 1.5);
-			m_iState = TAKING_OVER;
-			m_fTimer = 0.1;
-			return;
+			string t = line.Trim();
+			if (t.Length() == 0 || t.StartsWith("#"))
+				continue;
+			int eq = t.IndexOf("=");
+			if (eq <= 0)
+				continue;
+			string key = t.Substring(0, eq).Trim();
+			string val = t.Substring(eq + 1, t.Length() - eq - 1).Trim();
+			vals.Set(key, val.ToFloat());
+			strs.Set(key, val);
+			n++;
 		}
-		if (!m_Rag || m_Rag.IsBroken())
-		{
-			Finish("broken", "the ragdoll blew up (runaway) or was deleted");
-			return;
-		}
-		if (m_iState == TAKING_OVER)
-		{
-			if (!m_Rag.IsReady())
-				return;
-			m_fTimer -= dt;
-			if (m_fTimer > 0)
-				return;
-			if (!m_Rag.TakeSnapshot())
-				return;
-			BeginTrial();
-			return;
-		}
-		if (m_iState == RECORDING)
-		{
-			m_fRecT += dt;
-			if (m_Rag.m_Fs)
-			{
-				m_Rag.m_Fs.m_vPush = vector.Zero;
-				float push = JobF("push", 0);
-				float pt = JobF("push_t", 2.0);
-				float pa = JobF("push_dir", 90) * Math.DEG2RAD;
-				if (push > 0 && m_fRecT >= pt && m_fRecT < pt + 0.1)
-					m_Rag.m_Fs.m_vPush = Vector(Math.Cos(pa), 0, Math.Sin(pa)) * push;
-			}
-			if (m_fRecT >= m_fDur)
-			{
-				if (m_Rag.m_Fs)
-				{
-					m_Rag.m_Fs.m_Rec = null;
-					m_sNote = string.Format("fsskin self_pairs %1 self_pen_mm %2", m_Rag.m_Fs.SelfPairs(), m_Rag.m_Fs.m_fSelfPen * 1000);
-				}
-				Finish("ok", m_sNote);
-			}
-		}
+		f.Close();
+		return n;
 	}
 
 	protected void Poll()
@@ -249,7 +192,7 @@ class ARAG_JitterLab
 			return;
 		map<string, float> vals = new map<string, float>();
 		map<string, string> strs = new map<string, string>();
-		if (ARAG_LabTuning.ReadFile(path, vals, strs) <= 0)
+		if (ReadKeys(path, vals, strs) <= 0)
 			return;
 		string idS;
 		if (!strs.Find("id", idS))
@@ -270,49 +213,8 @@ class ARAG_JitterLab
 		int rate = JobF("rate", 0);
 		if (rate > 0 && rate != PhysicsWorld.GetUpdateRate(m_Dir))
 			PhysicsWorld.SetUpdateRate(m_Dir, rate);
-		int body = JobF("body", 0);
-		ARAG_RagdollSettings.s_bSimpleBody = body >= 1;
-		ARAG_RagdollSettings.s_bSprungAnkles = body == 2;
-		if (m_mJob.Contains("muscles"))
-			ARAG_RagdollSettings.s_bMuscles = JobF("muscles", 1) > 0.5;
-		// fixed protocol (fewer variables): the symmetric build pose, not the soldier's animated stance, and
-		// NO foot glue - the lab measures the engine's own contact, glue would hide the sliding
-		if (m_mJob.Contains("symmetric"))
-			ARAG_RagdollSettings.s_bSymmetricStart = JobF("symmetric", 1) > 0.5;
-		if (m_mJob.Contains("glue"))
-			ARAG_RagdollSettings.s_bFootGlue = JobF("glue", 0) > 0.5;
-		m_sScenario = JobS("scenario", "hold");
-		if (m_sScenario == "limp")
-		{
-			ARAG_RagdollSettings.s_Behavior = null;
-			ARAG_TestDirectorEntity.ApplyStanceSprings(0);
-		}
-		else
-		{
-			ARAG_RagdollSettings.s_Behavior = new ARAG_PoseStanding();
-			ARAG_TestDirectorEntity.ApplyStanceSprings(JobF("stance_springs", m_Dir.LabStanceSprings()));
-		}
-		// this trial's tuning overrides (every key with a dot)
-		map<string, float> tune = new map<string, float>();
-		for (int i = 0; i < m_mJob.Count(); i++)
-		{
-			string k = m_mJob.GetKey(i);
-			if (k.Contains("."))
-				tune.Set(k, m_mJob.GetElement(i));
-		}
-		ARAG_LabTuning.s_mJob = tune;
-		ARAG_LabTuning.s_bJobIgnoresTuning = JobF("tuning", 1) < 0.5;
+		m_sScenario = JobS("scenario", "");
 		m_fDur = Math.Clamp(JobF("duration", 6), 0.5, 60);
-		if (m_sScenario == "leg")
-		{
-			StartLeg();
-			return;
-		}
-		if (m_sScenario == "legs")
-		{
-			StartLegs();
-			return;
-		}
 		if (m_sScenario == "fsrag")
 		{
 			StartFs();
@@ -388,172 +290,7 @@ class ARAG_JitterLab
 			Finish("ok", string.Format("fsbench links %1 passes %2 total_ms %3 per_step_ms %4 q_last %5 qd_last %6", fsN, fsP, ms, per, fs.Q(fsN - 1), fs.Qd(fsN - 1)));
 			return;
 		}
-		m_Soldier = m_Dir.LabSpawn();
-		m_iState = SPAWNED;
-		m_fTimer = 2.0;
-		Print(string.Format("[ActiveRagdoll][lab] job %1: %2, body %3, %4 Hz, %5 s, %6 tuning overrides", m_iJob, m_sScenario, body, PhysicsWorld.GetUpdateRate(m_Dir), m_fDur, tune.Count()), LogLevel.WARNING);
-	}
-
-	protected void BeginTrial()
-	{
-		float knee = JobF("knee", 0);
-		if (knee > 0.5)
-		{
-			if (!m_Rag.ResetToRandomStance(knee, JobF("hip_share", 0.5), JobF("spine", 5)))
-				m_Rag.ResetToSnapshot();
-		}
-		else
-			m_Rag.ResetToSnapshot();
-		float sv = JobF("start_speed", 0);
-		if (sv > 0)
-			m_Rag.SetStartVelocity(JobF("start_angle", 0), sv);
-		if (m_sScenario == "fsskin")
-		{
-			StartFsSkin();
-			return;
-		}
-		float hold = 0.5;
-		float fade = 1.5;
-		if (m_sScenario == "hold")
-			hold = m_fDur + 5;
-		else if (m_sScenario == "limp")
-		{
-			hold = 0;
-			fade = 0.01;
-		}
-		m_Rag.StartAssist(JobF("assist_hold", hold), JobF("assist_fade", fade));
-		if (m_sScenario != "limp")
-			m_Rag.StartSpringRamp(ARAG_BalanceWorker.SPRING_RAMP);
-		if (m_sScenario == "net")
-		{
-			m_Policy = new ARAG_BalancePolicy();
-			m_Policy.m_sPath = ARAG_BalanceNet.Path();
-			if (m_Policy.Load(ARAG_BalanceNet.ParamTotal(), 1))
-			{
-				m_Rag.m_Controller = new ARAG_BalanceNet(m_Policy);
-				m_sNote = string.Format("net generation %1", m_Policy.m_iGeneration);
-			}
-			else
-				m_sNote = "NO trained net for this body / layout - ran as stand";
-		}
-		string id = string.Format("%1", m_iJob);
-		if (!m_Rag.LabStart(DIR + "rec_" + id + ".csv", DIR + "meta_" + id + ".txt"))
-		{
-			Finish("failed", "could not open the recording file");
-			return;
-		}
-		m_fRecT = 0;
-		m_iState = RECORDING;
-	}
-
-	//! "leg": the knee-down rig in front of the director, no soldier
-	protected void StartLeg()
-	{
-		m_Leg = new ARAG_LabLeg();
-		m_Leg.m_fFootMass = JobF("foot_mass", 1.1);
-		m_Leg.m_fShinMass = JobF("shin_mass", 3.5);
-		m_Leg.m_fLoad = JobF("load", 37);
-		m_Leg.m_bLoadBody = JobF("load_body", 0) > 0.5 && JobF("load_body", 0) < 1.5;
-		m_Leg.m_bLoadCompound = JobF("load_body", 0) > 1.5;
-		m_Leg.m_bNoHarness = JobF("harness", 1) < 0.5;
-		m_Leg.m_iFootShape = JobF("foot_shape", 0);
-		m_Leg.m_iAnkle = JobF("ankle", 0);
-		m_Leg.m_fAnkleK = JobF("ankle_k", 600);
-		m_Leg.m_fAnkleD = JobF("ankle_d", 0.5);
-		m_Leg.m_bVisc = JobF("visc", 0) > 0.5;
-		m_Leg.m_fPush = JobF("push", 0);
-		m_Leg.m_fSpdK = JobF("spd_k", 400);
-		m_Leg.m_fSpdD = JobF("spd_d", 30);
-		m_Leg.m_fSpdI = JobF("spd_i", 0);
-		m_Leg.m_fMusK = JobF("mus_k", 400);
-		m_Leg.m_fMusD = JobF("mus_d", 30);
-		m_Leg.m_fMusPre = JobF("mus_pre", 100);
-		m_Leg.m_fTarget = JobF("target", 0);
-		m_Leg.m_bBalance = JobF("balance", 0) > 0.5;
-		m_Leg.m_fHingeKv = JobF("hinge_kv", 10);
-		m_Leg.m_fHingeT = JobF("hinge_t", 400);
-		m_Leg.m_fHingeSign = JobF("hinge_sign", 1);
-		m_Leg.m_fFootInertia = JobF("foot_inertia", 1);
-		m_Leg.m_fHingeTc = JobF("hinge_tc", 0.1);
-		m_Leg.m_fHingeLo = JobF("hinge_lo", -45);
-		m_Leg.m_fHingeHi = JobF("hinge_hi", 25);
-		m_Leg.m_fHingeSoft = JobF("hinge_soft", 0.9);
-		m_Leg.m_fHingeBias = JobF("hinge_bias", 0.3);
-		m_Leg.m_fHingeRelax = JobF("hinge_relax", 1);
-		m_Leg.m_iResponse = JobF("response", -1);
-		m_Leg.m_bFootOnly = JobF("foot_only", 0) > 0.5;
-		m_Leg.m_bRigidBody = JobF("rigid_body", 0) > 0.5;
-		m_Leg.m_fSoleR = JobF("sole_r", 0.022);
-		m_Leg.m_fSoleLen = JobF("sole_len", 0.20);
-		m_Leg.m_fSoleHalf = JobF("sole_half", 0.032);
-		m_Leg.m_iSoleMat = JobF("sole_mat", 0);
-		m_Leg.m_fComUp = JobF("com_up", 0);
-		m_Leg.m_fComFwd = JobF("com_fwd", 0);
-		m_Leg.m_fAnkleH = JobF("ankle_h", 0.075);
-		m_Leg.m_bFloor = JobF("floor", 0) > 0.5;
-		m_Leg.m_iFloorMat = JobF("floor_mat", 0);
-		m_fSettle = JobF("settle", 1);
-		vector mat[4];
-		m_Dir.GetWorldTransform(mat);
-		vector fwd = mat[2];
-		fwd[1] = 0;
-		if (fwd.LengthSq() < 0.001)
-			fwd = vector.Forward;
-		fwd.Normalize();
-		if (!m_Leg.Build(mat[3] + fwd * 3))
-		{
-			Finish("failed", "leg rig did not build");
-			return;
-		}
-		m_fRecT = 0;
-		m_iState = LEG;
-	}
-
-	//! "fsskin": the soldier taken over as usual, then OUR Featherstone solver runs his ragdoll (skin posed from it)
-	protected void StartFsSkin()
-	{
-		float gain = JobF("gain", 1);
-		if (JobF("limp", 0) > 0.5)
-			gain = 0;
-		if (!m_Rag.StartFeatherstone(gain))
-		{
-			Finish("failed", "featherstone build failed");
-			return;
-		}
-		ARAG_FsRagdoll fs = m_Rag.m_Fs;
-		if (JobF("fs_policy", 0) > 0.5)
-		{
-			ARAG_FsPolicy pol = new ARAG_FsPolicy();
-			if (!pol.Load(DIR + "fs_policy.txt", fs))
-			{
-				Finish("failed", "fs_policy.txt did not load (or does not fit this body)");
-				return;
-			}
-			m_Rag.m_FsPolicy = pol;
-		}
-		fs.m_fSelfK = JobF("self_k", 50000);
-		fs.m_fSelfC = JobF("self_c", 600);
-		fs.m_fLinDamp = JobF("lin_damp", 0.05);
-		fs.m_fAngDamp = JobF("ang_damp", 0.85);
-		string id = string.Format("%1", m_iJob);
-		m_FsFile = FileIO.OpenFile(DIR + "rec_" + id + ".csv", FileMode.WRITE);
-		if (!m_FsFile)
-		{
-			Finish("failed", "could not open the recording file");
-			return;
-		}
-		fs.m_Rec = m_FsFile;
-		fs.RecordHeader();
-		FileHandle mf = FileIO.OpenFile(DIR + "meta_" + id + ".txt", FileMode.WRITE);
-		if (mf)
-		{
-			mf.WriteLine("tag fsskin");
-			mf.WriteLine(string.Format("phys_dt %1", fs.m_fH));
-			mf.WriteLine(string.Format("mass %1", fs.TotalMass()));
-			mf.Close();
-		}
-		m_fRecT = 0;
-		m_iState = RECORDING;
+		Finish("failed", "unknown scenario '" + m_sScenario + "' (the old engine jobs hold / limp / net / leg / legs / fsskin are gone)");
 	}
 
 	//! MOCAP with a weapon in hand, once: "pistol" = the slot whose weapon is WT_HANDGUN; "rifle" = the heaviest
@@ -996,111 +733,6 @@ class ARAG_JitterLab
 		}
 	}
 
-	protected void StartLegs()
-	{
-		m_Legs = new ARAG_LabLegs();
-		m_Legs.m_fFootMass = JobF("foot_mass", 1.1);
-		m_Legs.m_fShinMass = JobF("shin_mass", 3.5);
-		m_Legs.m_fThighMass = JobF("thigh_mass", 8);
-		m_Legs.m_fPelvisMass = JobF("pelvis_mass", 10);
-		m_Legs.m_fLoad = JobF("load", 30);
-		m_Legs.m_iHipJ = JobF("hip_j", 0);
-		m_Legs.m_iKneeJ = JobF("knee_j", 0);
-		m_Legs.m_iAnkleJ = JobF("ankle_j", 0);
-		m_Legs.m_fLockLo = JobF("lock_lo", 0);
-		m_Legs.m_fLockHi = JobF("lock_hi", 0);
-		m_Legs.m_fHingeSoft = JobF("hinge_soft", 0.9);
-		m_Legs.m_fHingeBias = JobF("hinge_bias", 0.3);
-		m_Legs.m_fHingeRelax = JobF("hinge_relax", 1);
-		m_Legs.m_fSoleR = JobF("sole_r", 0.025);
-		m_Legs.m_fSoleLen = JobF("sole_len", 0.26);
-		m_Legs.m_fSoleHalf = JobF("sole_half", 0.035);
-		m_Legs.m_fAnkleH = JobF("ankle_h", 0.075);
-		m_Legs.m_fHipHalf = JobF("hip_half", 0.10);
-		m_Legs.m_bFloor = JobF("floor", 0) > 0.5;
-		m_Legs.m_bHarness = JobF("harness", 0) > 0.5;
-		m_Legs.m_fConeSwing = JobF("cone_swing", 0);
-		m_Legs.m_fConeTwist = JobF("cone_twist", 0);
-		m_Legs.m_fDofRange = JobF("dof_range", 30);
-		m_Legs.m_iChainN = JobF("chain_n", 2);
-		m_Legs.m_fLinkMass = JobF("link_mass", 1);
-		m_Legs.m_bChainFree = JobF("chain_free", 0) > 0.5;
-		m_Legs.m_fChainRange = JobF("chain_range", 30);
-		m_Legs.m_fLinkR = JobF("link_r", 0.02);
-		m_Legs.m_fLinkOff = JobF("link_off", 0);
-		m_fSettle = JobF("settle", 1);
-		vector mat[4];
-		m_Dir.GetWorldTransform(mat);
-		vector fwd = mat[2];
-		fwd[1] = 0;
-		if (fwd.LengthSq() < 0.001)
-			fwd = vector.Forward;
-		fwd.Normalize();
-		if (!m_Legs.Build(mat[3] + fwd * 3))
-		{
-			Finish("failed", "legs rig did not build");
-			return;
-		}
-		m_fRecT = 0;
-		m_iState = LEGS;
-	}
-
-	protected void UpdateLegs(float dt)
-	{
-		if (!m_Legs)
-		{
-			Finish("failed", "legs rig gone");
-			return;
-		}
-		if (ARAG_RagdollSettings.s_bDebugDraw)
-			m_Legs.Frame(dt);
-		if (m_Legs.m_fMaxSpeed > 50)
-		{
-			Finish("broken", "the legs rig blew up");
-			return;
-		}
-		if (!m_Legs.Recording())
-		{
-			if (m_Legs.m_fT < m_fSettle)
-				return;
-			string id = string.Format("%1", m_iJob);
-			if (!m_Legs.Start(DIR + "rec_" + id + ".csv", DIR + "meta_" + id + ".txt"))
-				Finish("failed", "could not open the recording file");
-			return;
-		}
-		m_fRecT += dt;
-		if (m_fRecT >= m_fDur)
-			Finish("ok", m_sNote);
-	}
-
-	protected void UpdateLeg(float dt)
-	{
-		if (!m_Leg)
-		{
-			Finish("failed", "leg rig gone");
-			return;
-		}
-		if (ARAG_RagdollSettings.s_bDebugDraw)
-			m_Leg.Frame(dt);
-		if (m_Leg.m_fMaxSpeed > 50)
-		{
-			Finish("broken", "the leg rig blew up");
-			return;
-		}
-		if (!m_Leg.Recording())
-		{
-			if (m_Leg.m_fT < m_fSettle)
-				return;
-			string id = string.Format("%1", m_iJob);
-			if (!m_Leg.Start(DIR + "rec_" + id + ".csv", DIR + "meta_" + id + ".txt"))
-				Finish("failed", "could not open the recording file");
-			return;
-		}
-		m_fRecT += dt;
-		if (m_fRecT >= m_fDur)
-			Finish("ok", m_sNote);
-	}
-
 	protected void Finish(string status, string note)
 	{
 		int rows = 0;
@@ -1114,32 +746,9 @@ class ARAG_JitterLab
 		if (m_McRag)
 			SCR_EntityHelper.DeleteEntityAndChildren(m_McRag);
 		m_McRag = null;
-		if (m_Legs)
-		{
-			rows = m_Legs.Stop();
-			m_Legs.Destroy();
-			m_Legs = null;
-		}
-		if (m_Leg)
-		{
-			rows = m_Leg.Stop();
-			m_Leg.Destroy();
-			m_Leg = null;
-		}
-		if (m_Rag)
-		{
-			rows = m_Rag.LabStop();
-			m_Rag.m_Controller = null;
-			SCR_EntityHelper.DeleteEntityAndChildren(m_Rag);
-		}
-		ARAG_LabTuning.s_bRecording = false;
 		if (m_Soldier)
 			SCR_EntityHelper.DeleteEntityAndChildren(m_Soldier);
-		m_Rag = null;
 		m_Soldier = null;
-		m_Policy = null;
-		ARAG_LabTuning.s_mJob = null;
-		ARAG_LabTuning.s_bJobIgnoresTuning = false;
 		FileHandle f = FileIO.OpenFile(DIR + string.Format("done_%1.txt", m_iJob), FileMode.WRITE);
 		if (f)
 		{

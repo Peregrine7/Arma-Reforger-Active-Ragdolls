@@ -6,7 +6,6 @@ class ARAG_RagdollSettings
 {
 	//! Replace the vanilla ragdoll of ANY character that goes unconscious or dies
 	static bool s_bReplaceVanilla = true;
-	static bool s_bFeatherstone = true;		//!< replaced ragdolls switch to our Featherstone solver once taken over
 	static bool s_bFsBalance = true;		//!< TEST: every take-over (game deaths / hits too) balances with the net
 	static string s_sFsPolicy = "$profile:ARAG_FsStudentWalk_09RL1.txt";	//!< the shipped net (ARAG_Data; a $profile copy overrides it)
 	static bool s_bAnimateColliders = true;	//!< his HIT COLLIDERS follow our pose (GameAnimationUtils.AnimateColliders after posing the skin) - else they stay in the take-over pose
@@ -22,13 +21,6 @@ class ARAG_RagdollSettings
 	//! LYING HAND-BACK: our pose stays on his bones until the GAME's ragdoll has started (it starts from his bone
 	//! pose - cleared at once, that was the standing pose frozen at the take-over), at most this long
 	static float s_fHandOverMax = 1.0;
-	//! MID-FALL hand-over: our momentum goes to the game's ragdoll as its own damage EFFECTORS
-	//! (CharacterAnimationComponent.AddRagdollEffectorDamage, applied when its ragdoll starts), one per link:
-	//! force = link momentum (kg m/s) x this. Units of the engine's "force" unknown - calibrate with the watch log
-	static float s_fHandEffGain = 1.0;
-	static float s_fHandEffRadius = 0.2;	//!< m, each effector's reach
-	static float s_fHandEffLife = 0.2;		//!< s the effectors wait for the ragdoll
-	static bool s_bHandOverWatch = true;	//!< log the game's ragdoll against ours for 0.5 s after a mid-fall hand-over
 	//! m: in game our contact surfaces sit this much further out - the terrain is this much higher, object
 	//! surfaces this much further out along their normal (his mesh is bigger than our contact spheres: limbs sank
 	//! into the ground and walls). The net's height input is measured from the raised floor, as in training
@@ -40,8 +32,6 @@ class ARAG_RagdollSettings
 	static float s_fRagRagVmax = 1.0;		//!< ragdoll vs ragdoll: the fastest the overlap is pushed apart (m/s) - no launching
 	static float s_fHandBackStill = 2.0;
 	static bool s_bTestCam = true;		//!< test modes: the test camera (follows the spawns, orbits) and the HUD
-	static bool s_bFallNet = false;		//!< the walk / crouch net losing him hands over to the FALL net (soft landing) - none for the symmetric model yet
-	static string s_sFallPolicy = "$profile:ARAG_FsFallSym.txt";
 	static vector s_vFsGoal;		//!< AMP goal velocity (x right, z forward, m/s)
 	static bool s_bFsGoalFromMotion = true;	//!< ...or his own motion at the take-over (keeps doing what he was doing)
 	static bool s_bAnatJoints = true;	//!< anatomical joint limits (ARAG_FsJointsSym.txt, JOINT DESIGN) on the reference model
@@ -49,41 +39,14 @@ class ARAG_RagdollSettings
 	static int s_iLog = 1;			//!< LOG: 0 none, 1 lite (one line per event + errors), 2 verbose (everything) - ARAG_Log
 	static bool s_bFate = true;		//!< RELEASE: game take-overs fade to fetal / limp (incap) or die by hit zone (off in NET TEST / lab)
 
-	static float s_fStrength = 1.0;
-	static float s_fDampScale = 1.0;
-	static float s_fJointViscosity = 1.0;
-	static bool s_bCapsuleFeet = true;
-	static bool s_bTwinSole = false;	// as the test director (Bullet-era)
-	static bool s_bSimpleBody;
-	static bool s_bSprungAnkles;			//!< 11-body only: separate feet - toes up / down by muscles, sideways roll on a stiff spring
-	static float s_fAnkleSpringK = 600;		//!< N m/rad per ankle, solver-side engine spring
-	static float s_fAnkleSpringD = 0.006;	//!< engine spring damping (0..1; keep K x D small - see the ragdoll)
-	static bool s_bSymmetricStart;
-	static bool s_bFootGlue = false;	// as the test director (Bullet-era)
-	static bool s_bMuscleTorque = true;
-	static bool s_bMuscleNoTwist = true;
-	static bool s_bSpringWithMuscles = false;
-	static float s_fJointSpringK = 0.05;	// as the test director
-	static float s_fJointSpringDamp = 0.04;
-	static bool s_bSpringRelaxedOnly = false;
-	static bool s_bExactLimits = false;
-	static bool s_bFlipFlexLimits = true;
-	static bool s_bGripMaterials = true;
 	static bool s_bDebugDraw = false;
-	static bool s_bLabels = false;
-	static ref ARAG_RagBehavior s_Behavior;		//!< null = flop
-	static bool s_bMuscles = true;				//!< muscle layer (Bullet-era; as the test director)
-	static float s_fMuscleStrength = 3;	// as the test director (Bullet-era)
-	static float s_fMuscleTone = 0.05;
-	static float s_fMuscleActive = 1.0;
-	static float s_fMuscleDamping = 0.2;
-	static float s_fMuscleHold = 1.0;
-	static float s_fBodySpinDamping = 0.3;
-	static float s_fTransitionScale = 1.0;
-	static ref ARAG_MusclePosture s_Posture;	//!< null = default posture
 
-	//! a data file: the PROFILE copy if there is one (dev: enf_test.py installs there), else the copy BUNDLED
-	//! with the addon (ARAG_Data/, what players get)
+	static const string BUNDLE_DIR = "$profile:ActiveRagdoll/";	//!< where the bundled data is written out
+	protected static ref set<string> s_aWritten;		//!< bundled files written out this session
+
+	//! a data file: the PROFILE copy if there is one (dev: enf_test.py installs there), else the addon's
+	//! ARAG_Data/ (unpacked addons only - Workbench packing leaves .txt files out), else the copy BUNDLED in
+	//! the scripts (ARAG_BundledData, what players get), written out to $profile:ActiveRagdoll/
 	static string Resolve(string path)
 	{
 		if (FileIO.FileExists(path))
@@ -98,7 +61,37 @@ class ARAG_RagdollSettings
 			if (FileIO.FileExists(t))
 				return t;
 		}
+		string bundled = WriteBundled(name);
+		if (bundled != "")
+			return bundled;
 		return path;
+	}
+
+	//! the bundled copy of a data file, written to $profile:ActiveRagdoll/ (once per session, so an updated
+	//! mod replaces an old copy). "" = not bundled or not writable
+	protected static string WriteBundled(string name)
+	{
+		string dest = BUNDLE_DIR + name;
+		if (!s_aWritten)
+			s_aWritten = new set<string>();
+		if (s_aWritten.Contains(name))
+			return dest;
+		array<string> lines = {};
+		if (!ARAG_BundledData.Lines(name, lines))
+			return "";
+		FileIO.MakeDirectory(BUNDLE_DIR);
+		FileHandle f = FileIO.OpenFile(dest, FileMode.WRITE);
+		if (!f)
+		{
+			ARAG_Log.L("[ActiveRagdoll] could not write the bundled data file " + dest, LogLevel.ERROR);
+			return "";
+		}
+		foreach (string l : lines)
+			f.WriteLine(l);
+		f.Close();
+		s_aWritten.Insert(name);
+		ARAG_Log.V(string.Format("[ActiveRagdoll] data %1: the bundled copy (%2 lines) -> %3", name, lines.Count(), dest), LogLevel.NORMAL);
+		return dest;
 	}
 
 	//! the REFERENCE MODEL (symmetric, null stance: symmetric_ref.py) and its anatomical joint table
@@ -121,42 +114,11 @@ class ARAG_RagdollSettings
 	//! Copy into a ragdoll before Build
 	static void ApplyTo(ARAG_RagdollEntity rag)
 	{
-		rag.m_bFsAuto = s_bFeatherstone;
+		rag.m_bFsAuto = true;
 		rag.m_bFsBalance = s_bFsBalance;
 		rag.m_sFsPolicy = s_sFsPolicy;
 		rag.m_vFsGoal = s_vFsGoal;
 		rag.m_bFsGoalFromMotion = s_bFsGoalFromMotion;
-		rag.m_fStrength = s_fStrength;
-		rag.m_fDampScale = s_fDampScale;
-		rag.m_fJointViscosity = s_fJointViscosity;
-		rag.m_bCapsuleFeet = s_bCapsuleFeet;
-		rag.m_bTwinSole = s_bTwinSole;
-		rag.m_bSimpleBody = s_bSimpleBody;
-		rag.m_bSprungAnkles = s_bSprungAnkles;
-		rag.m_fAnkleSpringK = s_fAnkleSpringK;
-		rag.m_fAnkleSpringD = s_fAnkleSpringD;
-		rag.m_bSymmetricStart = s_bSymmetricStart;
-		rag.m_bFootGlue = s_bFootGlue;
-		rag.m_bMuscleTorque = s_bMuscleTorque;
-		rag.m_bMuscleNoTwist = s_bMuscleNoTwist;
-		rag.m_bSpringWithMuscles = s_bSpringWithMuscles;
-		rag.m_fJointSpringK = s_fJointSpringK;
-		rag.m_fJointSpringDamp = s_fJointSpringDamp;
-		rag.m_bSpringRelaxedOnly = s_bSpringRelaxedOnly;
-		rag.m_bExactEngineLimits = s_bExactLimits;
-		rag.m_bFlipFlexLimits = s_bFlipFlexLimits;
-		rag.m_bGripMaterials = s_bGripMaterials;
 		rag.m_bDebugDraw = s_bDebugDraw;
-		rag.m_bLabels = s_bLabels;
-		rag.m_Behavior = s_Behavior;
-		rag.m_bMuscles = s_bMuscles;
-		rag.m_fMuscleStrength = s_fMuscleStrength;
-		rag.m_fMuscleTone = s_fMuscleTone;
-		rag.m_fMuscleActive = s_fMuscleActive;
-		rag.m_fMuscleDamping = s_fMuscleDamping;
-		rag.m_fMuscleHold = s_fMuscleHold;
-		rag.m_fBodySpinDamping = s_fBodySpinDamping;
-		rag.m_fTransitionScale = s_fTransitionScale;
-		rag.m_Posture = s_Posture;
 	}
 }

@@ -1,8 +1,19 @@
 //------------------------------------------------------------------------------------------------
 //! SLOPE PATCH builder (dev): spawns the test ramps ARAG_SlopePatch reads (that part ships with the mod)
 //------------------------------------------------------------------------------------------------
+//! a static floor / ramp box the lab and release tests spawn
+class ARAG_LabFloorClass : GenericEntityClass
+{
+}
+
+class ARAG_LabFloor : GenericEntity
+{
+}
+
 class ARAG_SlopePatchBuild
 {
+	static const string MAT_GRIP = "{5D19E7B3A2C64F12}Materials/ARAG_RagdollGrip.gamemat";
+
 	//! the four ramps, side by side, starting 20 m to the director's right, rising away from him
 	static bool Build(ARAG_TestDirectorEntity dir)
 	{
@@ -61,7 +72,7 @@ class ARAG_SlopePatchBuild
 		if (!e)
 			return null;
 		ref PhysicsGeomDef geoms[1];
-		autoptr PhysicsGeomDef gd = new PhysicsGeomDef("", PhysicsGeom.CreateBox(Vector(r.m_fHalfW * 2, ARAG_SlopePatch.THICK, sl)), ARAG_BenchLane.MAT_GRIP, EPhysicsLayerPresets.Main | EPhysicsLayerDefs.Ragdoll | EPhysicsLayerDefs.Dynamic);
+		autoptr PhysicsGeomDef gd = new PhysicsGeomDef("", PhysicsGeom.CreateBox(Vector(r.m_fHalfW * 2, ARAG_SlopePatch.THICK, sl)), ARAG_SlopePatchBuild.MAT_GRIP, EPhysicsLayerPresets.Main | EPhysicsLayerDefs.Ragdoll | EPhysicsLayerDefs.Dynamic);
 		geoms[0] = gd;
 		if (!Physics.CreateStaticEx(e, geoms))
 		{

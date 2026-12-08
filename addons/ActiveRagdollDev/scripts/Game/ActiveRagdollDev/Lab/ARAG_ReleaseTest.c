@@ -80,7 +80,7 @@ class ARAG_TestCourse
 		if (!e)
 			return;
 		ref PhysicsGeomDef geoms[1];
-		autoptr PhysicsGeomDef gd = new PhysicsGeomDef("", PhysicsGeom.CreateBox(size), ARAG_BenchLane.MAT_GRIP, EPhysicsLayerPresets.Main | EPhysicsLayerDefs.Ragdoll | EPhysicsLayerDefs.Dynamic);
+		autoptr PhysicsGeomDef gd = new PhysicsGeomDef("", PhysicsGeom.CreateBox(size), ARAG_SlopePatchBuild.MAT_GRIP, EPhysicsLayerPresets.Main | EPhysicsLayerDefs.Ragdoll | EPhysicsLayerDefs.Dynamic);
 		geoms[0] = gd;
 		if (!Physics.CreateStaticEx(e, geoms))
 		{
@@ -317,8 +317,6 @@ class ARAG_TestProbe
 		{
 			strength = m_Rag.m_FsAmp.m_fStrength;
 			mode = "net";
-			if (m_Rag.m_bFalling)
-				mode = "fall";
 			if (m_Rag.m_FsAmp.m_bLimp)
 				mode = "limp";
 		}
@@ -396,7 +394,6 @@ class ARAG_ReleaseCase
 	float m_fPoseAt = 2.0;
 	float m_fDur = 8.0;
 	bool m_bNet;			//!< the walk / crouch net drives him (else limp)
-	bool m_bNoFallNet;		//!< ...without the fall handler (comparison)
 	bool m_bTraceProbe;		//!< no soldier: the trace diagnostic (w0_trace)
 	vector m_vGoal;			//!< net goal (right, 0, forward) m/s in his facing
 	float m_fHitEvery;		//!< > 0: a bullet-like hit every this many s (after m_fPushAt), random links
@@ -624,10 +621,9 @@ class ARAG_ReleaseTest
 		}
 		else if (n == "f9_fall_net" || n == "f9_fall_nofallnet")
 		{
-			// the same knock-over (100 N s at the chest from the side): the FALL handler + net vs the walk net only
+			// a knock-over (100 N s at the chest from the side) with the walk net (the fall net is gone: both names run the same)
 			c.m_vPos = ARAG_TestCourse.Station(0) + ARAG_TestCourse.s_vRight * (36 + slot * 3.0);
 			c.m_bNet = true;
-			c.m_bNoFallNet = n == "f9_fall_nofallnet";
 			c.m_vPush = ARAG_TestCourse.s_vRight * 100;
 			c.m_fPushAt = 1.0;
 			c.m_fDur = 5;
@@ -902,7 +898,6 @@ class ARAG_ReleaseTest
 			c.m_Rag.m_bFsAuto = true;
 			c.m_Rag.m_bFsBalance = c.m_bNet;
 			c.m_Rag.m_bFate = false;
-			c.m_Rag.m_bNoFallNet = c.m_bNoFallNet;
 			if (c.m_bNet)
 			{
 				c.m_Rag.m_sFsPolicy = ARAG_RagdollSettings.s_sFsPolicy;
@@ -1084,7 +1079,7 @@ class ARAG_ReleaseTest
 		vector fw = Vector(Math.Sin(c.m_fYaw), 0, Math.Cos(c.m_fYaw));
 		vector rt = Vector(Math.Cos(c.m_fYaw), 0, -Math.Sin(c.m_fYaw));
 		vector vw = rt * vr + fw * vf;
-		if (amp && !c.m_Rag.m_bFalling)
+		if (amp)
 		{
 			amp.m_vGoalW = vw;
 			amp.m_fStance = st;
